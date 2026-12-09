@@ -169,6 +169,10 @@ class NodeObserver:
             if name in ('story_confirm', 'story_cancel'):
                 return (self.recruit_skip_buttons(screen) or {}).get(
                     'confirm' if name == 'story_confirm' else 'cancel')
+            if name == 'battle_start':
+                if self.find(screen, 'setup_manage_symbol') and self.find(screen, 'setup_cp_symbol'):
+                    return self.find(screen, 'action_frame')
+                return None
             if name == 'skip':
                 # The arrow alone occurs on other screens. Require the static
                 # neighboring history icon; auto-play rotates story_replay, and
@@ -269,8 +273,6 @@ class NodeObserver:
             if not matches and region is None:
                 if name == 'exploration_entry' and self.find(screen, 'entry_symbol'):
                     return self.find(screen, 'entry_action')
-                if name == 'battle_start' and self.find(screen, 'setup_symbol'):
-                    return self.find(screen, 'action_frame')
                 if name == 'enter_node' and self.detail_state(screen):
                     return self.find(screen, 'action_frame')
                 if name == 'continue' and self.find(screen, 'victory'):

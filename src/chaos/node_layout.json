@@ -567,16 +567,27 @@
       "threshold": 0.9,
       "max_color_error": 0.09
     },
-    "setup_symbol": {
-      "file": "images/chaos/hero_selection/templates/controls/setup_symbol.png",
+    "setup_manage_symbol": {
+      "file": "images/chaos/hero_selection/templates/controls/setup_manage_symbol.png",
       "region": [
-        130,
-        630,
-        85,
-        75
+        42,
+        616,
+        66,
+        56
       ],
       "threshold": 0.9,
-      "max_color_error": 0.09
+      "max_color_error": 0.055
+    },
+    "setup_cp_symbol": {
+      "file": "images/chaos/hero_selection/templates/controls/setup_cp_symbol.png",
+      "region": [
+        208,
+        618,
+        48,
+        48
+      ],
+      "threshold": 0.9,
+      "max_color_error": 0.055
     },
     "detail_symbol": {
       "file": "images/chaos/hero_selection/templates/controls/detail_symbol.png",

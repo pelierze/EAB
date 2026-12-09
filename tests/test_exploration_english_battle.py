@@ -47,12 +47,28 @@ class EnglishBattleTests(unittest.TestCase):
                 self.assertIsNone(self.nodes.find(self.frames[key], 'battle_start'), key)
             if key != 'entry':
                 self.assertIsNone(self.recruitment.find(self.frames[key], 'start'), key)
-        setup = self.frames['battle_setup'].copy()
-        setup[640:692, 142:200] = 0
-        self.assertIsNone(self.nodes.find(setup, 'battle_start'))
+        # Removing either static setup icon must fail closed; partial/missing imprint diamonds must still pass.
+        for x1, x2 in ((52, 98), (218, 246)):
+            setup = self.frames['battle_setup'].copy()
+            setup[626:662, x1:x2] = 0
+            self.assertIsNone(self.nodes.find(setup, 'battle_start'))
+        setup_no_imprint = self.frames['battle_setup'].copy()
+        setup_no_imprint[640:692, 142:200] = 0
+        self.assertEqual(self.nodes.classify(setup_no_imprint), 'battle_setup')
         victory = self.frames['victory'].copy()
         victory[0:110, 450:850] = 0
         self.assertIsNone(self.nodes.find(victory, 'continue'))
+
+    def test_issue33_partial_imprint_battle_setup_is_recognized(self):
+        with np.load(ROOT / 'tests/fixtures/exploration/english_battle_setup_issue33_20261210.npz') as data:
+            issue_setup = data['battle_setup']
+        self.assertEqual(self.nodes.classify(issue_setup), 'battle_setup')
+        self.assertEqual(self.nodes.find(issue_setup, 'battle_start'),
+                         self.nodes.find(issue_setup, 'action_frame'))
+        # Textless start button should still be recognized via static icons + action frame.
+        textless = issue_setup.copy()
+        textless[634:686, 956:1220] = 0
+        self.assertEqual(self.nodes.classify(textless), 'battle_setup')
 
     def test_changed_start_and_continue_lettering_is_ignored(self):
         entry = self.frames['entry'].copy()
@@ -64,7 +80,7 @@ class EnglishBattleTests(unittest.TestCase):
 
     def test_new_references_are_packaged(self):
         assets = set(used_images(ROOT))
-        for name in ('entry_action', 'entry_symbol', 'setup_symbol', 'detail_symbol',
+        for name in ('entry_action', 'entry_symbol', 'setup_manage_symbol', 'setup_cp_symbol', 'detail_symbol',
                      'continue_frame', 'level_frame', 'rose_english', 'rose_portrait'):
             self.assertIn(f'images/chaos/hero_selection/templates/controls/{name}.png', assets)
 
