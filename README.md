@@ -4,7 +4,7 @@
 
 EAB is a Windows desktop tool that automates repetitive tasks in **Epic Seven**. It supports the STOVE PC client and Android emulators connected through ADB.
 
-Features include Secret Shop refreshes and purchases, Penguin purchases, and Dimensional Exploration.
+Features include Secret Shop refreshes and purchases, Penguin purchases, Dimensional Exploration, and the Event tab (Artena's Idle Forge).
 
 [Download the latest release](https://github.com/pelierze/EAB/releases/latest) · [Report an issue](https://github.com/pelierze/EAB/issues)
 
@@ -17,9 +17,9 @@ Open the **Language** menu at the top of the app and select **English** or **한
 | Secret Shop | Available | Available |
 | Penguin purchases | Available | Available |
 | Dimensional Exploration | Available | Available |
-| Event tab | Disabled | No events currently supported |
+| Event tab | Available | Available |
 
-Secret Shop, Penguin purchases, and Dimensional Exploration support Korean and English game screens. Exploration uses icons and screen layout rather than reading game text. Some runtime logs and diagnostic messages remain in Korean even when the app uses English.
+Secret Shop, Penguin purchases, Dimensional Exploration, and the Event tab (Artena's Idle Forge) support Korean and English game screens. Exploration and Event automation rely on icons and screen layout rather than reading game text. Some runtime logs and diagnostic messages remain in Korean even when the app uses English.
 
 ## Download and run
 
@@ -97,9 +97,19 @@ Hero choices, rank-up priorities, and the fallback-hero option are saved automat
 
 Event choices are selected randomly from detected buttons after excluding forbidden, disabled, and previously canceled choices. The bot does not read the choice text, so it may select choices with unfavorable outcomes. If it cannot recognize a screen or confirm progress, it may stop; check the logs and the game screen.
 
-### Events
+### Events (Artena's Idle Forge)
 
-No events are currently supported. In the Korean interface, this tab displays a notice only; it is disabled in the English interface.
+![Artena's Idle Forge starting screen](images/event/minigame/raw/event_main_eng1.png)
+
+1. Open the **Artena's Idle Forge** main event screen in the game as shown above.
+2. Select the **Event** tab in EAB and configure the options:
+   - **Bag Check Interval**: How often (in minutes, default `5`) to open the bag and sell equipment.
+   - **Auto-use Fever Button (Wait while resting)**: Automatically activates Fever when ready, while skipping taps if the character is resting.
+   - **Auto Upgrade (Leftmost first when available)**: Opens the upgrade drawer when an upgrade indicator appears on the anvil icon and upgrades entries from left to right.
+   - **Upgrade Retry After Sells**: After closing the upgrade drawer due to insufficient resources or no available upgrades, waits for this many completed bag sells before checking upgrades again (default `3`, set `0` to disable retries).
+3. Click **Start Event**. Click **Stop Event** to stop.
+
+If a full bag is detected, the bot sells items immediately without waiting for the interval. When an `N` badge appears on the anvil icon, the bot checks the upgrade drawer once before other actions; after bag sales or Fever activations, it automatically collects the top-right mission box and dismisses level-up popups.
 
 ## Updating
 

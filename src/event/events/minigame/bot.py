@@ -165,7 +165,7 @@ class MinigameEventBot:
 
                 if decision.action == MinigameAction.OPEN_UPGRADE:
                     self._last_rest_skip_logged = False
-                    self._handle_open_upgrade(observation)
+                    self._handle_open_upgrade(observation, reason=decision.reason)
                     continue
 
                 if decision.action == MinigameAction.PERFORM_UPGRADE:
@@ -284,7 +284,11 @@ class MinigameEventBot:
         if next_obs is not None and next_obs.screen_state in MAIN_STATES:
             self.stats.bag_clears += 1
             self.policy.mark_bag_checked(self.clock())
-            self.policy.clear_upgrade_backoff()
+            if self.policy.record_bag_sell():
+                logger.info(
+                    "장비 일괄 판매 %d회가 누적되어 업그레이드 확인을 다시 활성화합니다.",
+                    self.config.upgrade_retry_sell_count,
+                )
             self._pending_observation = next_obs
             self._mission_claim_pending = True
             logger.info("보관함 일괄 판매 완료 후 메인 화면으로 복귀했습니다.")
@@ -300,8 +304,16 @@ class MinigameEventBot:
             self._pending_observation = next_obs
         self.policy.mark_bag_checked(self.clock())
 
-    def _handle_open_upgrade(self, observation: MinigameObservation) -> None:
-        logger.info("업그레이드 가능 화살표가 감지되어 업그레이드 창을 엽니다.")
+    def _handle_open_upgrade(
+        self,
+        observation: MinigameObservation,
+        reason: str = "upgrade_available",
+    ) -> None:
+        if reason == "upgrade_new_badge":
+            self.policy.mark_upgrade_new_checked()
+            logger.info("새 업그레이드 표시(N)가 감지되어 작업 전 업그레이드 창 진입을 시도합니다.")
+        else:
+            logger.info("업그레이드 가능 화살표가 감지되어 업그레이드 창을 엽니다.")
         self.executor.open_upgrade(observation)
         next_obs = self._wait_for_states(
             (MinigameScreenState.UPGRADE_OPEN, MinigameScreenState.CONFIRM_POPUP, MinigameScreenState.REWARD_POPUP),
@@ -322,6 +334,13 @@ class MinigameEventBot:
         if next_obs is not None:
             self._pending_observation = next_obs
         self.policy.mark_upgrade_unavailable(self.clock())
+        if self.config.upgrade_retry_sell_count == 0:
+            logger.info("업그레이드 재시도 판매 횟수가 0회로 설정되어 이후 자동 업그레이드를 재시도하지 않습니다.")
+        else:
+            logger.info(
+                "장비 일괄 판매 %d회 완료 후 업그레이드를 다시 확인합니다.",
+                self.config.upgrade_retry_sell_count,
+            )
 
     def _handle_perform_upgrade(self, observation: MinigameObservation) -> None:
         current_obs = observation

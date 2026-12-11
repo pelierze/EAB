@@ -26,6 +26,7 @@ class MinigameEventConfig:
     fever_verify_timeout_sec: float = 3.0
     bag_transition_timeout_sec: float = 5.0
     upgrade_backoff_sec: float = 30.0
+    upgrade_retry_sell_count: int = 3
     upgrade_effect_timeout_sec: float = 3.5
     max_upgrades_per_visit: int = 30
     mission_tap_count: int = 5
@@ -48,6 +49,8 @@ class MinigameEventConfig:
             raise ValueError("bag_transition_timeout_sec must be positive")
         if self.upgrade_backoff_sec < 0:
             raise ValueError("upgrade_backoff_sec must be non-negative")
+        if self.upgrade_retry_sell_count < 0:
+            raise ValueError("upgrade_retry_sell_count must be non-negative")
         if self.upgrade_effect_timeout_sec <= 0:
             raise ValueError("upgrade_effect_timeout_sec must be positive")
         if self.max_upgrades_per_visit < 1:
@@ -77,6 +80,7 @@ def load_event_config(path: Optional[Path] = None) -> MinigameEventConfig:
         fever_verify_timeout_sec=float(raw.get("fever_verify_timeout_sec", 3.0)),
         bag_transition_timeout_sec=float(raw.get("bag_transition_timeout_sec", 5.0)),
         upgrade_backoff_sec=float(raw.get("upgrade_backoff_sec", 30.0)),
+        upgrade_retry_sell_count=int(raw.get("upgrade_retry_sell_count", 3)),
         upgrade_effect_timeout_sec=float(raw.get("upgrade_effect_timeout_sec", 3.5)),
         max_upgrades_per_visit=int(raw.get("max_upgrades_per_visit", 30)),
         mission_tap_count=int(raw.get("mission_tap_count", 5)),

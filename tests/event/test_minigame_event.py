@@ -57,6 +57,7 @@ class TestMinigameEventRegistryAndConfig(unittest.TestCase):
         self.assertEqual(config.poll_interval_sec, 2.0)
         self.assertEqual(config.fever_rest_backoff_sec, 20.0)
         self.assertEqual(config.bag_transition_timeout_sec, 5.0)
+        self.assertEqual(config.upgrade_retry_sell_count, 3)
         self.assertEqual(config.max_consecutive_unknown, 5)
         self.assertIsNone(config.end_time)
 
@@ -79,17 +80,20 @@ class TestMinigameEventRegistryAndConfig(unittest.TestCase):
             MinigameEventConfig(mission_tap_interval_sec=0)
         with self.assertRaises(ValueError):
             MinigameEventConfig(max_consecutive_unknown=0)
+        with self.assertRaises(ValueError):
+            MinigameEventConfig(upgrade_retry_sell_count=-1)
 
     def test_load_custom_config_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "event_config.json"
             path.write_text(
-                '{"event_id": "minigame", "auto_fever": false, "bag_check_interval_sec": 120}',
+                '{"event_id": "minigame", "auto_fever": false, "bag_check_interval_sec": 120, "upgrade_retry_sell_count": 5}',
                 encoding="utf-8",
             )
             config = load_event_config(path)
             self.assertFalse(config.auto_fever)
             self.assertEqual(config.bag_check_interval_sec, 120.0)
+            self.assertEqual(config.upgrade_retry_sell_count, 5)
 
 
 class TestMinigamePolicy(unittest.TestCase):
@@ -171,7 +175,7 @@ class TestMinigamePolicy(unittest.TestCase):
         retried = self.policy.decide(obs, now=120.0)
         self.assertEqual(retried.action, MinigameAction.ACTIVATE_FEVER)
 
-    def test_upgrade_policy_and_backoff(self):
+    def test_upgrade_policy_and_sell_count_backoff(self):
         obs = MinigameObservation(
             screen_state=MinigameScreenState.MAIN_ACTIVE,
             upgrade_available=True,
@@ -180,15 +184,72 @@ class TestMinigamePolicy(unittest.TestCase):
         self.assertEqual(self.policy.decide(obs, now=10.0).action, MinigameAction.OPEN_UPGRADE)
 
         self.policy.mark_upgrade_unavailable(now=10.0)
-        self.assertEqual(self.policy.decide(obs, now=25.0).action, MinigameAction.WAIT)
-        self.assertEqual(self.policy.decide(obs, now=40.0).action, MinigameAction.OPEN_UPGRADE)
+        # Elapsed time alone never unlocks retry before 3 bag sells (keep bag timer fresh to isolate upgrade wait).
+        self.policy.mark_bag_checked(1000.0)
+        self.assertEqual(self.policy.decide(obs, now=1010.0).action, MinigameAction.WAIT)
+        self.assertFalse(self.policy.record_bag_sell())
+        self.assertEqual(self.policy.decide(obs, now=1020.0).action, MinigameAction.WAIT)
+        self.assertFalse(self.policy.record_bag_sell())
+        self.assertEqual(self.policy.decide(obs, now=1030.0).action, MinigameAction.WAIT)
+        self.assertTrue(self.policy.record_bag_sell())
+        self.assertEqual(self.policy.decide(obs, now=1040.0).action, MinigameAction.OPEN_UPGRADE)
 
-        self.policy.mark_upgrade_unavailable(now=50.0)
+        self.policy.mark_upgrade_unavailable(now=1050.0)
         self.policy.clear_upgrade_backoff()
-        self.assertEqual(self.policy.decide(obs, now=51.0).action, MinigameAction.OPEN_UPGRADE)
+        self.assertEqual(self.policy.decide(obs, now=1051.0).action, MinigameAction.OPEN_UPGRADE)
 
         disabled_policy = MinigamePolicy(MinigameEventConfig(auto_upgrade=False), start_time=0.0)
         self.assertEqual(disabled_policy.decide(obs, now=10.0).action, MinigameAction.WAIT)
+
+    def test_upgrade_retry_sell_count_zero_disables_retries(self):
+        policy = MinigamePolicy(MinigameEventConfig(upgrade_retry_sell_count=0), start_time=0.0)
+        obs = MinigameObservation(
+            screen_state=MinigameScreenState.MAIN_ACTIVE,
+            upgrade_available=True,
+            upgrade_new_badge=True,
+            upgrade_button_pos=(66, 456),
+        )
+        self.assertEqual(policy.decide(obs, now=1.0).action, MinigameAction.OPEN_UPGRADE)
+
+        policy.mark_upgrade_unavailable(now=2.0)
+        for step in range(5):
+            self.assertFalse(policy.record_bag_sell())
+            self.assertEqual(policy.decide(obs, now=10.0 + step).action, MinigameAction.WAIT)
+
+    def test_upgrade_new_badge_priority_and_single_check_cycle(self):
+        # Even when BAG_FULL, periodic bag check, and fever_ready are all true, N badge wins first.
+        full_obs = MinigameObservation(
+            screen_state=MinigameScreenState.BAG_FULL,
+            bag_full_indicator=True,
+            fever_ready=True,
+            upgrade_new_badge=True,
+            upgrade_button_pos=(66, 456),
+        )
+        decision = self.policy.decide(full_obs, now=400.0)
+        self.assertEqual(decision.action, MinigameAction.OPEN_UPGRADE)
+        self.assertEqual(decision.reason, "upgrade_new_badge")
+
+        # After attempting once while N badge remains, normal bag/fever actions take over without looping.
+        self.policy.mark_upgrade_new_checked()
+        after_check = self.policy.decide(full_obs, now=401.0)
+        self.assertEqual(after_check.action, MinigameAction.CHECK_BAG)
+
+        self.policy.mark_bag_checked(402.0)
+        active_badge_obs = MinigameObservation(
+            screen_state=MinigameScreenState.MAIN_ACTIVE,
+            fever_ready=True,
+            upgrade_new_badge=True,
+            upgrade_button_pos=(66, 456),
+        )
+        self.assertEqual(self.policy.decide(active_badge_obs, now=402.0).action, MinigameAction.ACTIVATE_FEVER)
+
+        # Badge disappearing resets single-check guard for future N badges.
+        no_badge_obs = MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_new_badge=False)
+        self.policy.decide(no_badge_obs, now=403.0)
+        self.assertFalse(self.policy.upgrade_new_checked)
+
+        disabled_policy = MinigamePolicy(MinigameEventConfig(auto_upgrade=False), start_time=0.0)
+        self.assertEqual(disabled_policy.decide(full_obs, now=10.0).action, MinigameAction.CHECK_BAG)
 
 
 class TestMinigameObserverLanguageIndependent(unittest.TestCase):
@@ -227,9 +288,14 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
                     self.assertEqual(obs.confirm_button_pos, (640, 692))
                 if key == "upgradeenable":
                     self.assertTrue(obs.upgrade_available)
+                    self.assertFalse(obs.upgrade_new_badge)
                     self.assertEqual(obs.upgrade_button_pos, (66, 456))
-                if key in ("fever", "main_eng1"):
+                if key in ("fever", "main_eng1", "main_eng2", "maxbag", "rest1", "rest2"):
                     self.assertFalse(obs.upgrade_available)
+                    self.assertTrue(obs.upgrade_new_badge)
+                    self.assertEqual(obs.upgrade_button_pos, (66, 456))
+                if key in ("main", "fever_active_eng1"):
+                    self.assertFalse(obs.upgrade_new_badge)
                 if key == "upgradelist":
                     self.assertFalse(obs.details.get("first_upgrade_red_cost"))
 
@@ -727,6 +793,174 @@ class TestMinigameEventBot(unittest.TestCase):
         self.assertEqual(stats["unknown_count"], 3)
         executor.tap_fever.assert_not_called()
         executor.open_bag.assert_not_called()
+
+    def test_new_badge_triggers_upgrade_check_before_bag_and_fever(self):
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=1.0,
+            bag_transition_timeout_sec=2.0,
+            upgrade_effect_timeout_sec=2.0,
+            mission_tap_count=0,
+        )
+        events = []
+        executor.open_upgrade.side_effect = lambda _obs=None: events.append("open_upgrade")
+        executor.close_upgrade.side_effect = lambda: events.append("close_upgrade")
+        executor.open_bag.side_effect = lambda _obs=None: events.append("open_bag")
+        executor.clear_bag.side_effect = lambda _obs=None: events.append("clear_bag")
+        executor.tap_fever.side_effect = lambda _obs=None: events.append("tap_fever")
+
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+
+        observations = iter([
+            MinigameObservation(
+                screen_state=MinigameScreenState.BAG_FULL,
+                bag_full_indicator=True,
+                upgrade_new_badge=True,
+                upgrade_button_pos=(66, 456),
+                bag_button_pos=(892, 650),
+            ),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(
+                screen_state=MinigameScreenState.BAG_FULL,
+                bag_full_indicator=True,
+                upgrade_new_badge=True,
+                bag_button_pos=(892, 650),
+            ),
+            MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": True}),
+            MinigameObservation(
+                screen_state=MinigameScreenState.MAIN_ACTIVE,
+                fever_ready=True,
+                upgrade_new_badge=False,
+                fever_button_pos=(1031, 650),
+            ),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_FEVER_ACTIVE, fever_ready=False),
+        ])
+
+        def next_obs():
+            try:
+                return next(observations)
+            except StopIteration:
+                bot.set_user_action("stop")
+                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+
+        observer.observe.side_effect = next_obs
+        observer.verify_fever_activated.return_value = True
+        stats = bot.run()
+
+        self.assertEqual(events, ["open_upgrade", "close_upgrade", "open_bag", "clear_bag", "tap_fever"])
+        self.assertEqual(stats["bag_clears"], 1)
+        self.assertEqual(stats["fever_activations"], 1)
+
+    def test_upgrade_waits_for_configured_bag_sells_ignoring_empty_bag(self):
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=1.0,
+            bag_transition_timeout_sec=2.0,
+            upgrade_effect_timeout_sec=2.0,
+            upgrade_retry_sell_count=2,
+            mission_tap_count=0,
+        )
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+
+        observations = iter([
+            # 1) Open upgrade -> red cost -> closes and enters 2-sell wait
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True),
+            # 2) Empty bag check (must NOT count toward retry sells)
+            MinigameObservation(screen_state=MinigameScreenState.BAG_FULL, bag_full_indicator=True, upgrade_available=True, bag_button_pos=(892, 650)),
+            MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": False}),
+            MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": False}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True),
+            # 3) First actual sell (1/2) -> upgrade still blocked
+            MinigameObservation(screen_state=MinigameScreenState.BAG_FULL, bag_full_indicator=True, upgrade_available=True, bag_button_pos=(892, 650)),
+            MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True),
+            # 4) Second actual sell (2/2) -> upgrade unlocked and opens again
+            MinigameObservation(screen_state=MinigameScreenState.BAG_FULL, bag_full_indicator=True, upgrade_available=True, bag_button_pos=(892, 650)),
+            MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=False),
+        ])
+
+        def next_obs():
+            try:
+                return next(observations)
+            except StopIteration:
+                bot.set_user_action("stop")
+                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+
+        observer.observe.side_effect = next_obs
+        stats = bot.run()
+
+        self.assertEqual(stats["bag_clears"], 2)
+        self.assertEqual(executor.open_upgrade.call_count, 2)
+        self.assertEqual(executor.close_upgrade.call_count, 2)
+
+    def test_upgrade_retry_zero_never_reopens_after_sells(self):
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=1.0,
+            bag_transition_timeout_sec=2.0,
+            upgrade_effect_timeout_sec=2.0,
+            upgrade_retry_sell_count=0,
+            mission_tap_count=0,
+        )
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+
+        observations = iter([
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True),
+            MinigameObservation(screen_state=MinigameScreenState.BAG_FULL, bag_full_indicator=True, upgrade_available=True, upgrade_new_badge=True, bag_button_pos=(892, 650)),
+            MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_new_badge=True),
+        ])
+
+        def next_obs():
+            try:
+                return next(observations)
+            except StopIteration:
+                bot.set_user_action("stop")
+                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+
+        observer.observe.side_effect = next_obs
+        stats = bot.run()
+
+        self.assertEqual(stats["bag_clears"], 1)
+        executor.open_upgrade.assert_called_once()
+        executor.close_upgrade.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -371,7 +371,9 @@ _CATALOG: dict[str, dict[str, str]] = {
         "분": "min",
         "피버 버튼 자동 사용 (휴식 중 자동 대기)": "Auto-use Fever Button (Wait while resting)",
         "자동 업그레이드 (가능 시 왼쪽부터 진행)": "Auto Upgrade (Leftmost first when available)",
-        "가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다.": "If a full bag is detected, it sells immediately even before the interval and resumes automatically.",
+        "업그레이드 재시도 판매 횟수:": "Upgrade Retry After Sells:",
+        "회 (0 입력 시 재시도 안 함)": "sells (0: do not retry)",
+        "가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)": "If a full bag is detected, it sells immediately even before the interval. After upgrades stop, it rechecks after the configured number of bag sells (set 0 to disable retries).",
         "이벤트 시작": "Start Event",
         "이벤트 중지": "Stop Event",
         "실행 중": "Running",
@@ -383,6 +385,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "업그레이드:": "Upgrades:",
         "다음 가방 확인:": "Next Bag Check:",
         "가방 확인 주기는 0보다 큰 숫자(분)여야 합니다.": "Bag check interval must be a number greater than 0 (minutes).",
+        "업그레이드 재시도 판매 횟수는 0 이상의 정수여야 합니다.": "Upgrade retry sell count must be an integer of 0 or greater.",
         "{name} 이벤트 실행 중 오류 발생:\n{error}": "An error occurred while running the event in {name}:\n{error}",
 
         # Log Frame

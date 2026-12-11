@@ -28,7 +28,9 @@ class MinigamePolicy:
         self.config = config
         self.last_bag_check_at: Optional[float] = start_time
         self.fever_backoff_until: Optional[float] = None
-        self.upgrade_backoff_until: Optional[float] = None
+        self.upgrade_waiting_for_sells: bool = False
+        self.sells_since_upgrade_close: int = 0
+        self.upgrade_new_checked: bool = False
 
     def is_bag_check_due(self, now: float) -> bool:
         """Return True when the periodic bag check interval has elapsed."""
@@ -61,19 +63,38 @@ class MinigamePolicy:
         """Clear any active fever retry backoff."""
         self.fever_backoff_until = None
 
-    def is_upgrade_in_backoff(self, now: float) -> bool:
-        """Return True while upgrade checks are paused due to insufficient currency."""
-        if self.upgrade_backoff_until is None:
-            return False
-        return now < self.upgrade_backoff_until
+    def is_upgrade_in_backoff(self, now: float = 0.0) -> bool:
+        """Return True while upgrade checks are paused until enough bag sells occur."""
+        return self.upgrade_waiting_for_sells
 
-    def mark_upgrade_unavailable(self, now: float) -> None:
-        """Pause upgrade attempts after encountering unaffordable upgrades."""
-        self.upgrade_backoff_until = now + self.config.upgrade_backoff_sec
+    def mark_upgrade_unavailable(self, now: float = 0.0) -> None:
+        """Pause upgrade attempts after closing due to insufficient funds or limits."""
+        self.upgrade_waiting_for_sells = True
+        self.sells_since_upgrade_close = 0
+
+    def record_bag_sell(self) -> bool:
+        """Record a completed bag sell; return True when upgrade backoff is unlocked."""
+        if not self.upgrade_waiting_for_sells:
+            return False
+        if self.config.upgrade_retry_sell_count <= 0:
+            return False
+        self.sells_since_upgrade_close += 1
+        if self.sells_since_upgrade_close >= self.config.upgrade_retry_sell_count:
+            self.upgrade_waiting_for_sells = False
+            self.sells_since_upgrade_close = 0
+            self.upgrade_new_checked = False
+            return True
+        return False
 
     def clear_upgrade_backoff(self) -> None:
-        """Clear any active upgrade retry backoff (e.g. after selling items)."""
-        self.upgrade_backoff_until = None
+        """Clear any active upgrade sell-count wait immediately."""
+        self.upgrade_waiting_for_sells = False
+        self.sells_since_upgrade_close = 0
+        self.upgrade_new_checked = False
+
+    def mark_upgrade_new_checked(self) -> None:
+        """Mark the current N-badge upgrade notification as checked for this cycle."""
+        self.upgrade_new_checked = True
 
     def decide(self, observation: MinigameObservation, now: float) -> MinigameDecision:
         """Choose the next minigame action from the latest screen observation."""
@@ -93,6 +114,30 @@ class MinigamePolicy:
 
         if state == MinigameScreenState.UNKNOWN:
             return MinigameDecision(MinigameAction.WAIT, "unknown_screen")
+
+        if (
+            state in (
+                MinigameScreenState.MAIN_ACTIVE,
+                MinigameScreenState.MAIN_RESTING,
+                MinigameScreenState.MAIN_FEVER_ACTIVE,
+                MinigameScreenState.BAG_FULL,
+            )
+            and not observation.upgrade_new_badge
+        ):
+            self.upgrade_new_checked = False
+
+        if (
+            self.config.auto_upgrade
+            and observation.upgrade_new_badge
+            and state in (
+                MinigameScreenState.MAIN_ACTIVE,
+                MinigameScreenState.MAIN_RESTING,
+                MinigameScreenState.BAG_FULL,
+            )
+            and not self.upgrade_new_checked
+            and not self.is_upgrade_in_backoff(now)
+        ):
+            return MinigameDecision(MinigameAction.OPEN_UPGRADE, "upgrade_new_badge")
 
         if state == MinigameScreenState.BAG_FULL or observation.bag_full_indicator:
             return MinigameDecision(MinigameAction.CHECK_BAG, "bag_full_detected")

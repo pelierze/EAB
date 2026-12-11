@@ -43,6 +43,7 @@ class MinigameObservation:
     is_resting: bool = False
     bag_full_indicator: bool = False
     upgrade_available: bool = False
+    upgrade_new_badge: bool = False
     fever_button_pos: Optional[Tuple[int, int]] = None
     bag_button_pos: Optional[Tuple[int, int]] = None
     upgrade_button_pos: Optional[Tuple[int, int]] = None

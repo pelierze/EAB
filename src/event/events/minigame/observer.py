@@ -239,6 +239,7 @@ class MinigameObserver:
             fever_cfg = color_regions["fever_ready_flame"]
             fever_active_cfg = color_regions.get("fever_active_border")
             upgrade_arrow_cfg = color_regions.get("upgrade_available_arrow")
+            upgrade_new_cfg = color_regions.get("upgrade_new_badge")
 
             red_px = self._count_red_pixels(self._crop(norm, bag_full_cfg["roi"]))
             cyan_px = self._count_cyan_pixels(self._crop(norm, stamina_cfg["roi"]))
@@ -253,12 +254,18 @@ class MinigameObserver:
                 if upgrade_arrow_cfg
                 else 0
             )
+            upgrade_new_badge_px = (
+                self._count_upgrade_arrow_pixels(self._crop(norm, upgrade_new_cfg["roi"]))
+                if upgrade_new_cfg
+                else 0
+            )
 
             bag_full = red_px >= int(bag_full_cfg["min_pixels"])
             is_working = cyan_px >= int(stamina_cfg["min_pixels"])
             fever_active = bool(fever_active_cfg) and fever_active_px >= int(fever_active_cfg["min_pixels"])
             fever_ready = (not fever_active) and (fire_px >= int(fever_cfg["min_pixels"]))
             upgrade_available = bool(upgrade_arrow_cfg) and upgrade_arrow_px >= int(upgrade_arrow_cfg["min_pixels"])
+            upgrade_new_badge = bool(upgrade_new_cfg) and upgrade_new_badge_px >= int(upgrade_new_cfg["min_pixels"])
 
             details.update(
                 {
@@ -267,6 +274,7 @@ class MinigameObserver:
                     "fever_fire_px": fire_px,
                     "fever_active_border_px": fever_active_px,
                     "upgrade_arrow_px": upgrade_arrow_px,
+                    "upgrade_new_badge_px": upgrade_new_badge_px,
                 }
             )
 
@@ -285,9 +293,10 @@ class MinigameObserver:
                 is_resting=(screen_state == MinigameScreenState.MAIN_RESTING),
                 bag_full_indicator=bag_full,
                 upgrade_available=upgrade_available,
+                upgrade_new_badge=upgrade_new_badge,
                 fever_button_pos=self._point("fever_button"),
                 bag_button_pos=self._point("bag_area"),
-                upgrade_button_pos=self._point("upgrade_icon") if upgrade_available else None,
+                upgrade_button_pos=self._point("upgrade_icon") if (upgrade_available or upgrade_new_badge) else None,
                 timestamp=timestamp,
                 details=details,
             )

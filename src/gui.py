@@ -1019,8 +1019,14 @@ class SessionView:
             self.event_auto_fever_checkbox.config(text=i18n.tr("피버 버튼 자동 사용 (휴식 중 자동 대기)"))
         if hasattr(self, "event_auto_upgrade_checkbox"):
             self.event_auto_upgrade_checkbox.config(text=i18n.tr("자동 업그레이드 (가능 시 왼쪽부터 진행)"))
+        if hasattr(self, "event_upgrade_retry_title_label"):
+            self.event_upgrade_retry_title_label.config(text=i18n.tr("업그레이드 재시도 판매 횟수:"))
+        if hasattr(self, "event_upgrade_retry_unit_label"):
+            self.event_upgrade_retry_unit_label.config(text=i18n.tr("회 (0 입력 시 재시도 안 함)"))
         if hasattr(self, "event_guide_label"):
-            self.event_guide_label.config(text=i18n.tr("가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다."))
+            self.event_guide_label.config(
+                text=i18n.tr("가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)")
+            )
         if hasattr(self, "event_start_btn"):
             self.event_start_btn.config(text=i18n.tr("이벤트 시작"))
         if hasattr(self, "event_stop_btn"):
@@ -1378,15 +1384,27 @@ class SessionView:
             self.event_settings_frame,
             text="자동 업그레이드 (가능 시 왼쪽부터 진행)",
             variable=self.event_auto_upgrade_var,
+            command=self._update_event_upgrade_controls,
         )
         self.event_auto_upgrade_checkbox.grid(row=2, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
 
+        self.event_upgrade_retry_title_label = ttk.Label(self.event_settings_frame, text="업그레이드 재시도 판매 횟수:")
+        self.event_upgrade_retry_title_label.grid(row=3, column=0, sticky=tk.W, padx=5, pady=5)
+        retry_frame = ttk.Frame(self.event_settings_frame, style="CardInner.TFrame")
+        retry_frame.grid(row=3, column=1, sticky=tk.W, padx=5, pady=5)
+        self.event_upgrade_retry_entry = ttk.Entry(retry_frame, width=6)
+        self.event_upgrade_retry_entry.insert(0, "3")
+        self.event_upgrade_retry_entry.pack(side=tk.LEFT)
+        self.event_upgrade_retry_unit_label = ttk.Label(retry_frame, text="회 (0 입력 시 재시도 안 함)")
+        self.event_upgrade_retry_unit_label.pack(side=tk.LEFT, padx=(4, 0))
+
         self.event_guide_label = ttk.Label(
             self.event_settings_frame,
-            text="가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다.",
+            text="가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)",
             wraplength=540,
         )
-        self.event_guide_label.grid(row=3, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
+        self.event_guide_label.grid(row=4, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
+        self._update_event_upgrade_controls()
 
         event_control_frame = ttk.Frame(self.event_tab, style="CardInner.TFrame", padding=10)
         event_control_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -1953,6 +1971,12 @@ class SessionView:
         self.sky_stone_budget_entry.config(state=state)
         self._update_macro_dependent_controls()
 
+    def _update_event_upgrade_controls(self):
+        if not hasattr(self, "event_upgrade_retry_entry"):
+            return
+        state = tk.NORMAL if (not self.is_running and self.event_auto_upgrade_var.get()) else tk.DISABLED
+        self.event_upgrade_retry_entry.config(state=state)
+
     def _start_bot(self):
         with log_session(self.name):
             if self.is_running or getattr(self, '_stove_resize_pending', False):
@@ -2075,20 +2099,32 @@ class SessionView:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("가방 확인 주기는 0보다 큰 숫자(분)여야 합니다."))
                 return
 
+            base_cfg = load_event_config()
+            auto_upgrade = bool(self.event_auto_upgrade_var.get())
+            try:
+                upgrade_retry_sell_count = int(self.event_upgrade_retry_entry.get().strip())
+                if upgrade_retry_sell_count < 0:
+                    raise ValueError()
+            except ValueError:
+                if auto_upgrade:
+                    messagebox.showerror(i18n.tr("오류"), i18n.tr("업그레이드 재시도 판매 횟수는 0 이상의 정수여야 합니다."))
+                    return
+                upgrade_retry_sell_count = base_cfg.upgrade_retry_sell_count
+
             self.was_stopped_by_user = False
             self.runtime_dir.mkdir(parents=True, exist_ok=True)
-            base_cfg = load_event_config()
             config = MinigameEventConfig(
                 event_id=base_cfg.event_id,
                 enabled=base_cfg.enabled,
                 auto_fever=bool(self.event_auto_fever_var.get()),
-                auto_upgrade=bool(self.event_auto_upgrade_var.get()),
+                auto_upgrade=auto_upgrade,
                 bag_check_interval_sec=interval_minutes * 60.0,
                 poll_interval_sec=base_cfg.poll_interval_sec,
                 fever_rest_backoff_sec=base_cfg.fever_rest_backoff_sec,
                 fever_verify_timeout_sec=base_cfg.fever_verify_timeout_sec,
                 bag_transition_timeout_sec=base_cfg.bag_transition_timeout_sec,
                 upgrade_backoff_sec=base_cfg.upgrade_backoff_sec,
+                upgrade_retry_sell_count=upgrade_retry_sell_count,
                 upgrade_effect_timeout_sec=base_cfg.upgrade_effect_timeout_sec,
                 max_upgrades_per_visit=base_cfg.max_upgrades_per_visit,
                 mission_tap_count=base_cfg.mission_tap_count,
@@ -2581,6 +2617,7 @@ class SessionView:
         self.event_bag_interval_entry.config(state=state)
         self.event_auto_fever_checkbox.config(state=state)
         self.event_auto_upgrade_checkbox.config(state=state)
+        self._update_event_upgrade_controls()
         if running:
             self.buy_count_entry.config(state=tk.DISABLED)
         else:

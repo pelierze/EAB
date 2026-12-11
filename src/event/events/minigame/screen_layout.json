@@ -50,6 +50,10 @@
       "roi": [76, 408, 36, 46],
       "min_pixels": 120
     },
+    "upgrade_new_badge": {
+      "roi": [18, 415, 34, 34],
+      "min_pixels": 80
+    },
     "upgrade_first_cost": {
       "roi": [111, 616, 97, 26],
       "min_red_pixels": 35
