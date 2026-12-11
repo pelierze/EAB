@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.gui import SecretShopGUI, SessionView
+from src.gui import SecretShopGUI, SessionView, TextHandler
 from src.session_settings import load_session_settings_store, update_session_settings
 
 
@@ -222,6 +222,94 @@ class SessionSettingsPersistenceTests(unittest.TestCase):
         self.assertIsNone(s1._session_settings_save_after_id)
         saved = json.loads(self.settings_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["sessions"]["session_1"]["event"]["bag_interval"], "12")
+
+    def test_lazy_startup_defers_inactive_session_and_inactive_tabs(self):
+        self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+        self.settings_path.write_text(
+            json.dumps({
+                "active_session": "session_1",
+                "sessions": {
+                    "session_1": {
+                        "active_tab": "event",
+                        "connection": {"backend_type": "adb", "ip": "127.0.0.1", "port": "5555"},
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        root, app = self._new_app()
+        root.update()
+
+        def count_widgets(widget):
+            total = 1
+            for child in widget.winfo_children():
+                total += count_widgets(child)
+            return total
+
+        self.assertTrue(app.sessions[0]._ui_initialized)
+        self.assertEqual(app.sessions[0]._built_tabs, {"event"})
+        self.assertFalse(app.sessions[1]._ui_initialized)
+        self.assertEqual(app.sessions[1]._built_tabs, set())
+        self.assertLess(count_widgets(root), 160)
+
+        # Selecting session 2 builds session 2 on demand (default shop tab only)
+        app.notebook.select(app.sessions[1].frame)
+        root.update()
+        self.assertTrue(app.sessions[1]._ui_initialized)
+        self.assertEqual(app.sessions[1]._built_tabs, {"shop"})
+
+    def test_partial_save_preserves_unbuilt_tabs_and_skips_unchanged_writes(self):
+        update_session_settings(
+            self.settings_path,
+            "session_1",
+            {
+                "active_tab": "event",
+                "shop": {"refresh_count": "240", "sky_stone_budget": "720", "buy_count": "4"},
+                "penguin": {"cycle_count": "33"},
+                "chaos": {"target_clears": "5"},
+                "event": {"bag_interval": "7", "auto_fever": False},
+            },
+        )
+        root, app = self._new_app()
+        root.update()
+        s1 = app.sessions[0]
+        self.assertEqual(s1._built_tabs, {"event"})
+
+        with patch("src.gui.update_session_settings") as save_mock:
+            s1._save_session_settings()
+            save_mock.assert_not_called()
+
+        self._set_entry(s1.event_bag_interval_entry, "9")
+        s1._save_session_settings()
+        saved = json.loads(self.settings_path.read_text(encoding="utf-8"))["sessions"]["session_1"]
+        self.assertEqual(saved["event"]["bag_interval"], "9")
+        self.assertEqual(saved["shop"]["refresh_count"], "240")
+        self.assertEqual(saved["penguin"]["cycle_count"], "33")
+        self.assertEqual(saved["chaos"]["target_clears"], "5")
+
+    def test_text_handler_uses_adaptive_idle_and_active_poll_intervals(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(lambda r=root: self._destroy_root(r))
+        text = tk.Text(root)
+        delays = []
+        orig_after = text.after
+
+        def spy_after(ms, func=None, *args):
+            delays.append(ms)
+            return orig_after(ms, func, *args) if func is not None else orig_after(ms)
+
+        with patch.object(text, "after", side_effect=spy_after):
+            handler = TextHandler(text, "세션 1")
+            self.assertEqual(delays[-1], TextHandler.IDLE_POLL_MS)
+
+            handler._drain()
+            self.assertEqual(delays[-1], TextHandler.IDLE_POLL_MS)
+
+            handler._messages.put_nowait("log line")
+            handler._drain()
+            self.assertEqual(delays[-1], TextHandler.ACTIVE_POLL_MS)
+            handler.close()
 
 
 if __name__ == "__main__":
