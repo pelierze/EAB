@@ -55,7 +55,13 @@ class EventExecutor(Protocol):
     def open_bag(self, observation: Any) -> None:
         ...
 
-    def clear_bag(self) -> None:
+    def clear_bag(self, observation: Any = None) -> None:
+        ...
+
+    def close_bag(self) -> None:
+        ...
+
+    def tap_mission(self) -> None:
         ...
 
     def close_popup(self, observation: Any) -> None:

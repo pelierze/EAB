@@ -56,6 +56,7 @@ class MinigameStats:
     fever_activations: int = 0
     fever_rest_skips: int = 0
     fever_no_effect_backoffs: int = 0
+    mission_claims: int = 0
     unknown_count: int = 0
     start_time: Optional[float] = None
     end_time: Optional[float] = None

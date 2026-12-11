@@ -1,13 +1,22 @@
-"""Language-independent screen observer skeleton for the minigame event."""
+"""Language-independent screen observer for the minigame event."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
-from src.event.ports import DeviceLike
+import cv2
+import numpy as np
 
-from .models import MinigameObservation
+from src.chaos.template_masks import apply_exclusions, matches_fixed_mask
+from src.event.ports import DeviceLike, EventRecognitionError
+from src.image_matcher import read_image
+
+from .config import load_screen_layout
+from .models import MinigameObservation, MinigameScreenState
+
+DEFAULT_RESOURCE_ROOT = Path(__file__).resolve().parents[4]
 
 
 class MinigameObserver:
@@ -15,18 +24,240 @@ class MinigameObserver:
 
     def __init__(
         self,
-        device: DeviceLike,
+        device: Optional[DeviceLike],
         layout: Optional[Dict[str, Any]] = None,
         resource_dir: Optional[Path] = None,
     ) -> None:
         self.device = device
-        self.layout = layout or {}
-        self.resource_dir = Path(resource_dir) if resource_dir is not None else None
+        self.layout = layout if layout is not None else load_screen_layout()
+        self.resource_dir = Path(resource_dir) if resource_dir is not None else DEFAULT_RESOURCE_ROOT
+        self.last_screen: Optional[np.ndarray] = None
+        self._templates: Dict[str, np.ndarray] = {}
+
+    def _get_template(self, marker_name: str) -> np.ndarray:
+        if marker_name in self._templates:
+            return self._templates[marker_name]
+        marker = self.layout["markers"][marker_name]
+        path = self.resource_dir / marker["file"]
+        image = read_image(str(path), cv2.IMREAD_COLOR)
+        if image is None:
+            raise EventRecognitionError(f"미니게임 템플릿 이미지를 읽지 못했습니다: {path}")
+        exclusions = marker.get("exclusions")
+        if exclusions:
+            image = apply_exclusions(image, exclusions, marker_name)
+        self._templates[marker_name] = image
+        return image
+
+    @staticmethod
+    def _normalize_frame(frame: np.ndarray) -> np.ndarray:
+        if frame.ndim == 3 and frame.shape[2] == 4:
+            frame = frame[:, :, :3]
+        if frame.shape[:2] != (720, 1280):
+            frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+        return frame
+
+    @staticmethod
+    def _crop(frame: np.ndarray, roi: list[int]) -> np.ndarray:
+        x, y, w, h = (int(v) for v in roi)
+        return frame[y : y + h, x : x + w]
+
+    def _match_marker(self, frame: np.ndarray, marker_name: str) -> Tuple[float, Tuple[int, int]]:
+        marker = self.layout["markers"][marker_name]
+        roi = marker["roi"]
+        sample = self._crop(frame, roi)
+        template = self._get_template(marker_name)[:, :, :3]
+        result = cv2.matchTemplate(sample, template, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(result)
+        cx = int(roi[0] + max_loc[0] + template.shape[1] // 2)
+        cy = int(roi[1] + max_loc[1] + template.shape[0] // 2)
+        return float(max_val), (cx, cy)
+
+    def _matches_masked_marker(self, frame: np.ndarray, marker_name: str) -> bool:
+        marker = self.layout["markers"][marker_name]
+        sample = self._crop(frame, marker["roi"])
+        template = self._get_template(marker_name)
+        if sample.shape[:2] != template.shape[:2]:
+            return False
+        return matches_fixed_mask(
+            sample,
+            template,
+            threshold=float(marker.get("threshold", 0.88)),
+            max_error=float(marker.get("max_error", 0.10)),
+        )
+
+    @staticmethod
+    def _count_red_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 170)) & (hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 90)
+        return int(mask.sum())
+
+    @staticmethod
+    def _count_cyan_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = (hsv[:, :, 0] >= 82) & (hsv[:, :, 0] <= 105) & (hsv[:, :, 1] >= 140) & (hsv[:, :, 2] >= 150)
+        return int(mask.sum())
+
+    @staticmethod
+    def _count_fire_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = (hsv[:, :, 0] <= 32) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 200)
+        return int(mask.sum())
+
+    @staticmethod
+    def _count_active_fever_border_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = (hsv[:, :, 0] <= 30) & (hsv[:, :, 1] >= 140) & (hsv[:, :, 2] >= 180)
+        return int(mask.sum())
+
+    def _point(self, key: str) -> Tuple[int, int]:
+        coords = self.layout.get("points", {}).get(key)
+        if not coords or len(coords) != 2:
+            raise EventRecognitionError(f"레이아웃 좌표가 누락되었습니다: {key}")
+        return (int(coords[0]), int(coords[1]))
+
+    def _matches_levelup_banner(self, frame: np.ndarray, details: Dict[str, Any]) -> bool:
+        cfg = self.layout.get("popup_regions", {}).get("levelup_banner")
+        if not cfg:
+            return False
+        white_band = self._crop(frame, cfg["white_band_roi"])
+        below_band = self._crop(frame, cfg["below_band_roi"])
+        top_dim = self._crop(frame, cfg["top_dim_roi"])
+        white_frac = float((white_band.min(axis=2) > 225).mean())
+        below_mean = float(below_band.mean())
+        top_mean = float(top_dim.mean())
+        details["levelup_white_frac"] = round(white_frac, 4)
+        details["levelup_below_mean"] = round(below_mean, 2)
+        details["levelup_top_mean"] = round(top_mean, 2)
+        return (
+            white_frac >= float(cfg["min_white_fraction"])
+            and below_mean <= float(cfg["max_below_mean"])
+            and top_mean <= float(cfg["max_top_mean"])
+        )
+
+    def classify_frame(self, frame: np.ndarray, timestamp: float = 0.0) -> MinigameObservation:
+        """Classify an in-memory 1280x720 BGR frame without language-dependent text."""
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            raise EventRecognitionError("빈 프레임은 판별할 수 없습니다.")
+
+        norm = self._normalize_frame(frame)
+        markers = self.layout["markers"]
+        color_regions = self.layout["color_regions"]
+
+        chest_score, _ = self._match_marker(norm, "bag_chest")
+        coin_score, _ = self._match_marker(norm, "coin_icon")
+        corner_score, _ = self._match_marker(norm, "storage_modal_corner")
+
+        chest_ok = chest_score >= float(markers["bag_chest"].get("threshold", 0.85))
+        coin_ok = coin_score >= float(markers["coin_icon"].get("threshold", 0.85))
+        corner_ok = corner_score >= float(markers["storage_modal_corner"].get("threshold", 0.85))
+
+        details: Dict[str, Any] = {
+            "bag_chest_score": round(chest_score, 4),
+            "coin_icon_score": round(coin_score, 4),
+            "storage_modal_corner_score": round(corner_score, 4),
+        }
+
+        if corner_ok:
+            sell_active = self._matches_masked_marker(norm, "sell_all_button")
+            details["sell_button_active"] = sell_active
+            if sell_active or not (chest_ok and coin_ok):
+                confirm_pos = self._point("sell_all_button") if sell_active else self._point("modal_close")
+                return MinigameObservation(
+                    screen_state=MinigameScreenState.BAG_OPEN,
+                    confirm_button_pos=confirm_pos,
+                    timestamp=timestamp,
+                    details=details,
+                )
+
+        if chest_ok and coin_ok:
+            bag_full_cfg = color_regions["bag_full_badge"]
+            stamina_cfg = color_regions["stamina_working"]
+            fever_cfg = color_regions["fever_ready_flame"]
+            fever_active_cfg = color_regions.get("fever_active_border")
+
+            red_px = self._count_red_pixels(self._crop(norm, bag_full_cfg["roi"]))
+            cyan_px = self._count_cyan_pixels(self._crop(norm, stamina_cfg["roi"]))
+            fire_px = self._count_fire_pixels(self._crop(norm, fever_cfg["roi"]))
+            fever_active_px = (
+                self._count_active_fever_border_pixels(self._crop(norm, fever_active_cfg["roi"]))
+                if fever_active_cfg
+                else 0
+            )
+
+            bag_full = red_px >= int(bag_full_cfg["min_pixels"])
+            is_working = cyan_px >= int(stamina_cfg["min_pixels"])
+            fever_active = bool(fever_active_cfg) and fever_active_px >= int(fever_active_cfg["min_pixels"])
+            fever_ready = (not fever_active) and (fire_px >= int(fever_cfg["min_pixels"]))
+
+            details.update(
+                {
+                    "bag_full_red_px": red_px,
+                    "stamina_cyan_px": cyan_px,
+                    "fever_fire_px": fire_px,
+                    "fever_active_border_px": fever_active_px,
+                }
+            )
+
+            if bag_full:
+                screen_state = MinigameScreenState.BAG_FULL
+            elif fever_active:
+                screen_state = MinigameScreenState.MAIN_FEVER_ACTIVE
+            elif is_working:
+                screen_state = MinigameScreenState.MAIN_ACTIVE
+            else:
+                screen_state = MinigameScreenState.MAIN_RESTING
+
+            return MinigameObservation(
+                screen_state=screen_state,
+                fever_ready=fever_ready,
+                is_resting=(screen_state == MinigameScreenState.MAIN_RESTING),
+                bag_full_indicator=bag_full,
+                fever_button_pos=self._point("fever_button"),
+                bag_button_pos=self._point("bag_area"),
+                timestamp=timestamp,
+                details=details,
+            )
+
+        if self._matches_levelup_banner(norm, details):
+            return MinigameObservation(
+                screen_state=MinigameScreenState.REWARD_POPUP,
+                confirm_button_pos=self._point("modal_close"),
+                timestamp=timestamp,
+                details=details,
+            )
+
+        return MinigameObservation(
+            screen_state=MinigameScreenState.UNKNOWN,
+            timestamp=timestamp,
+            details=details,
+        )
 
     def observe(self) -> MinigameObservation:
         """Capture and classify the current minigame screen."""
-        raise NotImplementedError("미니게임 화면 템플릿 및 ROI 확정 후 구현 예정")
+        if self.device is None:
+            raise EventRecognitionError("화면 캡처 장치가 설정되지 않았습니다.")
+        frame = self.device.capture_frame()
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            raise EventRecognitionError("장치에서 화면 프레임을 캡처하지 못했습니다.")
+        self.last_screen = frame
+        return self.classify_frame(frame, timestamp=time.monotonic())
 
-    def verify_fever_activated(self, timeout_sec: float = 3.0) -> bool:
-        """Verify whether tapping the fever button transitioned the game into fever."""
-        raise NotImplementedError("미니게임 화면 템플릿 및 ROI 확정 후 구현 예정")
+    def verify_fever_activated(
+        self,
+        timeout_sec: float = 3.0,
+        poll_interval: float = 0.4,
+        clock: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> bool:
+        """Verify whether tapping the fever button transitioned the game out of ready state."""
+        deadline = clock() + max(0.0, float(timeout_sec))
+        while True:
+            obs = self.observe()
+            if obs.screen_state == MinigameScreenState.MAIN_FEVER_ACTIVE:
+                return True
+            if obs.screen_state in (MinigameScreenState.MAIN_ACTIVE, MinigameScreenState.MAIN_RESTING) and not obs.fever_ready:
+                return True
+            now = clock()
+            if now >= deadline:
+                return False
+            sleeper(min(poll_interval, max(0.0, deadline - now)))

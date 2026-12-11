@@ -17,11 +17,15 @@ class MinigameEventConfig:
     """Validated runtime settings for minigame event automation."""
 
     event_id: str = "minigame"
-    enabled: bool = False
+    enabled: bool = True
+    auto_fever: bool = True
     bag_check_interval_sec: float = 300.0
     poll_interval_sec: float = 2.0
     fever_rest_backoff_sec: float = 20.0
     fever_verify_timeout_sec: float = 3.0
+    bag_transition_timeout_sec: float = 5.0
+    mission_tap_count: int = 5
+    mission_tap_interval_sec: float = 0.5
     max_consecutive_unknown: int = 5
     end_time: Optional[str] = None
 
@@ -36,6 +40,12 @@ class MinigameEventConfig:
             raise ValueError("fever_rest_backoff_sec must be non-negative")
         if self.fever_verify_timeout_sec <= 0:
             raise ValueError("fever_verify_timeout_sec must be positive")
+        if self.bag_transition_timeout_sec <= 0:
+            raise ValueError("bag_transition_timeout_sec must be positive")
+        if self.mission_tap_count < 0:
+            raise ValueError("mission_tap_count must be non-negative")
+        if self.mission_tap_interval_sec <= 0:
+            raise ValueError("mission_tap_interval_sec must be positive")
         if self.max_consecutive_unknown < 1:
             raise ValueError("max_consecutive_unknown must be at least 1")
 
@@ -48,11 +58,15 @@ def load_event_config(path: Optional[Path] = None) -> MinigameEventConfig:
         raise ValueError(f"Expected JSON object in {target}")
     return MinigameEventConfig(
         event_id=str(raw.get("event_id", "minigame")),
-        enabled=bool(raw.get("enabled", False)),
+        enabled=bool(raw.get("enabled", True)),
+        auto_fever=bool(raw.get("auto_fever", True)),
         bag_check_interval_sec=float(raw.get("bag_check_interval_sec", 300.0)),
         poll_interval_sec=float(raw.get("poll_interval_sec", 2.0)),
         fever_rest_backoff_sec=float(raw.get("fever_rest_backoff_sec", 20.0)),
         fever_verify_timeout_sec=float(raw.get("fever_verify_timeout_sec", 3.0)),
+        bag_transition_timeout_sec=float(raw.get("bag_transition_timeout_sec", 5.0)),
+        mission_tap_count=int(raw.get("mission_tap_count", 5)),
+        mission_tap_interval_sec=float(raw.get("mission_tap_interval_sec", 0.5)),
         max_consecutive_unknown=int(raw.get("max_consecutive_unknown", 5)),
         end_time=raw.get("end_time"),
     )

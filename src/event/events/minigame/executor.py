@@ -1,19 +1,31 @@
-"""Device input executor skeleton for the minigame event."""
+"""Device input executor for the minigame event."""
 
 from __future__ import annotations
 
-from typing import Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from src.event.ports import DeviceLike, EventInputError
 
+from .config import load_screen_layout
 from .models import MinigameObservation
 
 
 class MinigameExecutor:
     """Dispatches 1280x720 logical taps for minigame event actions."""
 
-    def __init__(self, device: DeviceLike) -> None:
+    def __init__(
+        self,
+        device: DeviceLike,
+        layout: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.device = device
+        self.layout = layout if layout is not None else load_screen_layout()
+
+    def _layout_point(self, key: str) -> Optional[Tuple[int, int]]:
+        coords = self.layout.get("points", {}).get(key)
+        if coords and len(coords) == 2:
+            return (int(coords[0]), int(coords[1]))
+        return None
 
     def tap_point(self, point: Tuple[int, int], delay: float = 0.5) -> None:
         """Tap a validated 1280x720 logical coordinate on the device."""
@@ -23,23 +35,43 @@ class MinigameExecutor:
             raise EventInputError(f"장치 탭 입력 실패: ({x}, {y})")
 
     def tap_fever(self, observation: MinigameObservation) -> None:
-        """Tap the fever button using coordinates from the latest observation."""
-        if observation.fever_button_pos is None:
+        """Tap the fever button using observed or layout coordinates."""
+        point = observation.fever_button_pos or self._layout_point("fever_button")
+        if point is None:
             raise EventInputError("피버 버튼 좌표가 관측되지 않았습니다.")
-        self.tap_point(observation.fever_button_pos)
+        self.tap_point(point)
 
     def open_bag(self, observation: MinigameObservation) -> None:
-        """Open the minigame inventory using coordinates from the latest observation."""
-        if observation.bag_button_pos is None:
+        """Open the minigame inventory using observed or layout coordinates."""
+        point = observation.bag_button_pos or self._layout_point("bag_area")
+        if point is None:
             raise EventInputError("가방 버튼 좌표가 관측되지 않았습니다.")
-        self.tap_point(observation.bag_button_pos)
+        self.tap_point(point)
 
-    def clear_bag(self) -> None:
-        """Execute the inventory clearing sequence inside the open bag screen."""
-        raise NotImplementedError("가방 내부 정리 버튼 좌표 및 절차 확정 후 구현 예정")
+    def clear_bag(self, observation: Optional[MinigameObservation] = None) -> None:
+        """Tap the Sell All button inside the open storage modal."""
+        point = (observation.confirm_button_pos if observation else None) or self._layout_point("sell_all_button")
+        if point is None:
+            raise EventInputError("일괄 판매 버튼 좌표가 설정되지 않았습니다.")
+        self.tap_point(point)
+
+    def close_bag(self) -> None:
+        """Tap the modal close area below the storage popup."""
+        point = self._layout_point("modal_close")
+        if point is None:
+            raise EventInputError("보관함 닫기 좌표가 설정되지 않았습니다.")
+        self.tap_point(point)
+
+    def tap_mission(self) -> None:
+        """Tap the top-right mission box once without extra post-tap delay."""
+        point = self._layout_point("mission_box")
+        if point is None:
+            raise EventInputError("미션 박스 좌표가 설정되지 않았습니다.")
+        self.tap_point(point, delay=0.0)
 
     def close_popup(self, observation: MinigameObservation) -> None:
         """Dismiss an open confirmation or reward popup."""
-        if observation.confirm_button_pos is None:
-            raise NotImplementedError("팝업 닫기 좌표 및 절차 확정 후 구현 예정")
-        self.tap_point(observation.confirm_button_pos)
+        point = observation.confirm_button_pos or self._layout_point("modal_close")
+        if point is None:
+            raise EventInputError("팝업 닫기 좌표가 관측되지 않았습니다.")
+        self.tap_point(point)

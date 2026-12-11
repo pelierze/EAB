@@ -21,6 +21,17 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.assertIn('images/chaos/hero_selection/templates/heroes/soul_weaver_destina_skin.png', images)
         self.assertNotIn('images/chaos/hero_selection/raw/soul_weaver_destina_skin_issue20.png', images)
 
+    def test_minigame_templates_packaged_without_raw_captures(self):
+        images = set(used_images(ROOT))
+        for path in (
+            'images/event/minigame/templates/buttons/bag_chest.png',
+            'images/event/minigame/templates/buttons/coin_icon.png',
+            'images/event/minigame/templates/buttons/sell_all_button.png',
+            'images/event/minigame/templates/states/storage_modal_corner.png',
+        ):
+            self.assertIn(path, images)
+        self.assertFalse(any(name.startswith('images/event/minigame/raw/') for name in images))
+
     def test_unused_captures_excluded_but_dynamic_registries_retained(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -63,6 +74,7 @@ class RuntimePackagingTests(unittest.TestCase):
         names = list(RUNTIME_FILES) + used_images(ROOT) + [
             'update_config.json', 'remote_script.json',
             'src/chaos/recruitment_layout.json', 'src/chaos/node_layout.json',
+            'src/event/events/minigame/event_config.json', 'src/event/events/minigame/screen_layout.json',
         ]
         for name in names:
             path = self.internal / name

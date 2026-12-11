@@ -82,7 +82,7 @@ class MinigamePolicy:
         if self.is_bag_check_due(now):
             return MinigameDecision(MinigameAction.CHECK_BAG, "periodic_bag_check")
 
-        if observation.fever_ready and state != MinigameScreenState.MAIN_FEVER_ACTIVE:
+        if self.config.auto_fever and observation.fever_ready and state != MinigameScreenState.MAIN_FEVER_ACTIVE:
             if observation.is_resting or state == MinigameScreenState.MAIN_RESTING:
                 return MinigameDecision(MinigameAction.WAIT, "resting_skip_fever")
             if self.is_fever_in_backoff(now):

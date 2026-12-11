@@ -36,7 +36,7 @@ FEATURE_SUPPORT: dict[str, dict[str, bool]] = {
         "secret_shop": True,
         "dimensional_exploration": True,
         "penguin": True,
-        "event": False,
+        "event": True,
     },
 }
 
@@ -359,6 +359,22 @@ _CATALOG: dict[str, dict[str, str]] = {
 
         # Event Tab
         "현재 지원하는 이벤트가 없습니다": "No active events supported at this time.",
+        "이벤트 설정 (아르티나 키우기)": "Event Settings (Artena's Idle Forge)",
+        "가방 확인 주기:": "Bag Check Interval:",
+        "분": "min",
+        "피버 버튼 자동 사용 (휴식 중 자동 대기)": "Auto-use Fever Button (Wait while resting)",
+        "가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다.": "If a full bag is detected, it sells immediately even before the interval and resumes automatically.",
+        "이벤트 시작": "Start Event",
+        "이벤트 중지": "Stop Event",
+        "실행 중": "Running",
+        "이벤트 통계": "Event Statistics",
+        "가방 확인:": "Bag Checks:",
+        "일괄 판매:": "Sell All:",
+        "피버 발동:": "Fever Used:",
+        "휴식 대기:": "Rest Skips:",
+        "다음 가방 확인:": "Next Bag Check:",
+        "가방 확인 주기는 0보다 큰 숫자(분)여야 합니다.": "Bag check interval must be a number greater than 0 (minutes).",
+        "{name} 이벤트 실행 중 오류 발생:\n{error}": "An error occurred while running the event in {name}:\n{error}",
 
         # Log Frame
         "로그": "Logs",

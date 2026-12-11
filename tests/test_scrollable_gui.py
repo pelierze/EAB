@@ -42,9 +42,9 @@ class SmallWindowTest(unittest.TestCase):
                 self.root.update()
                 area = session.frame.options
                 if tab == session.event_tab:
-                    self.assertEqual(session.event_notice_label.cget('text'), '현재 지원하는 이벤트가 없습니다')
-                    self.assertTrue(session.event_notice_label.winfo_viewable())
-                    self.assertEqual(session.event_tab.winfo_children(), [session.event_notice_label])
+                    self.assertTrue(session.event_bag_interval_entry.winfo_viewable())
+                    self.assertTrue(session.event_auto_fever_checkbox.winfo_viewable())
+                    self.assertTrue(session.event_start_btn.winfo_viewable())
                 else:
                     self.assertGreater(area.content.winfo_height(), area.canvas.winfo_height())
                 area.canvas.yview_moveto(1)

@@ -27,6 +27,8 @@ def used_images(root):
     used = set()
     node = json.loads((root/'src/chaos/node_layout.json').read_text(encoding='utf-8'))
     used.update(m['file'] for m in node['markers'].values())
+    event_layout = json.loads((root/'src/event/events/minigame/screen_layout.json').read_text(encoding='utf-8'))
+    used.update(m['file'] for m in event_layout.get('markers', {}).values())
     rec = json.loads((root/'src/chaos/recruitment_layout.json').read_text(encoding='utf-8'))
     needed = {'start', 'unlock', 'confirm_theme', 'recruit_card', 'filter',
               'filter_panel', 'recruit_active', 'completed'}
@@ -117,6 +119,7 @@ def validate_package(root, source_root=None, profile='legacy'):
     for name in (
         'update_config.json', 'remote_script.json',
         'src/chaos/recruitment_layout.json', 'src/chaos/node_layout.json',
+        'src/event/events/minigame/event_config.json', 'src/event/events/minigame/screen_layout.json',
     ):
         if not (internal / name).is_file():
             raise ValueError('Missing application data: ' + name)
