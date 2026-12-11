@@ -15,6 +15,7 @@
   "max_upgrades_per_visit": 30,
   "challenge_backoff_sec": 15.0,
   "challenge_start_timeout_sec": 10.0,
+  "challenge_retry_upgrade_count": 1,
   "mission_tap_count": 5,
   "mission_tap_interval_sec": 0.5,
   "max_consecutive_unknown": 5,

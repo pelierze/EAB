@@ -76,6 +76,7 @@ class MinigameEventBot:
         self._last_rest_skip_logged: bool = False
         self._pending_observation: Optional[MinigameObservation] = None
         self._mission_claim_pending: bool = False
+        self._upgrades_in_current_cycle: int = 0
         self.diagnostic_history = MinigameEvidence(clock=self.clock)
 
     def _remember_frame(self, obs: Optional[MinigameObservation], label: Optional[str] = None) -> None:
@@ -110,6 +111,7 @@ class MinigameEventBot:
         self.stats = MinigameStats(start_time=time.time(), status="running")
         self._pending_observation = None
         self._mission_claim_pending = False
+        self._upgrades_in_current_cycle = 0
         self.diagnostic_history.clear()
         consecutive_unknown = 0
         logger.info("미니게임 이벤트 자동화를 시작합니다.")
@@ -149,6 +151,8 @@ class MinigameEventBot:
                         break
                 else:
                     consecutive_unknown = 0
+                    if observation.screen_state in MAIN_STATES:
+                        self._complete_upgrade_cycle_if_needed()
 
                 now = self.clock()
                 decision = self.policy.decide(observation, now)
@@ -161,7 +165,10 @@ class MinigameEventBot:
                 if decision.action == MinigameAction.CLOSE_POPUP:
                     self._last_rest_skip_logged = False
                     self._remember_frame(observation, label=f"before_{decision.action.value}")
-                    if decision.reason == "challenge_result":
+                    if decision.reason == "challenge_failed":
+                        logger.info("승급 도전 실패 팝업이 감지되어 돌아가기 버튼을 누릅니다.")
+                        self.stats.challenges_failed += 1
+                    elif decision.reason == "challenge_result":
                         logger.info("승급 도전 성공 팝업을 닫습니다.")
                     else:
                         logger.info("안내/레벨업 팝업을 닫습니다.")
@@ -176,6 +183,17 @@ class MinigameEventBot:
                     )
                     if next_obs is not None:
                         self._pending_observation = next_obs
+                    if decision.reason == "challenge_failed":
+                        self.policy.mark_challenge_failed(self.clock())
+                        if self.config.challenge_retry_upgrade_count == 0:
+                            logger.info("도전 재시도 업그레이드 사이클이 0회로 설정되어 이후 자동 도전하기를 재시도하지 않습니다.")
+                        else:
+                            logger.info(
+                                "업그레이드 사이클 %d회 완료 전까지 자동 도전하기를 보류합니다.",
+                                self.config.challenge_retry_upgrade_count,
+                            )
+                    elif decision.reason == "challenge_result":
+                        self.policy.clear_challenge_backoff()
                     continue
 
                 if decision.action == MinigameAction.CLEAR_BAG:
@@ -370,12 +388,23 @@ class MinigameEventBot:
             ):
                 self._interruptible_sleep(self.TRANSITION_POLL_SLICE_SEC)
 
+    def _complete_upgrade_cycle_if_needed(self) -> None:
+        if self._upgrades_in_current_cycle <= 0:
+            return
+        self._upgrades_in_current_cycle = 0
+        if self.policy.record_upgrade_cycle_completed():
+            logger.info(
+                "업그레이드 사이클 %d회가 완료되어 자동 도전하기를 다시 활성화합니다.",
+                self.config.challenge_retry_upgrade_count,
+            )
+
     def _close_upgrade_and_backoff(self) -> None:
         self.executor.close_upgrade()
         next_obs = self._wait_for_states(MAIN_STATES, self.config.bag_transition_timeout_sec)
         if next_obs is not None:
             self._pending_observation = next_obs
         self.policy.mark_upgrade_unavailable(self.clock())
+        self._complete_upgrade_cycle_if_needed()
         if self.config.upgrade_retry_sell_count == 0:
             logger.info("업그레이드 재시도 판매 횟수가 0회로 설정되어 이후 자동 업그레이드를 재시도하지 않습니다.")
         else:
@@ -425,9 +454,12 @@ class MinigameEventBot:
                             self._pending_observation = latest
                             return
                         self.stats.upgrades_completed += 1
+                        self._upgrades_in_current_cycle += 1
                         logger.info("업그레이드 1회를 완료했습니다. (누적 %d회)", self.stats.upgrades_completed)
                         if latest.screen_state != MinigameScreenState.UPGRADE_OPEN:
                             self._pending_observation = latest
+                            if latest.screen_state in MAIN_STATES:
+                                self._complete_upgrade_cycle_if_needed()
                             return
                         current_obs = latest
                         upgraded = True
@@ -491,6 +523,7 @@ class MinigameEventBot:
             if latest.screen_state in (
                 MinigameScreenState.CHALLENGE_RUNNING,
                 MinigameScreenState.CHALLENGE_RESULT,
+                MinigameScreenState.CHALLENGE_FAILED,
                 MinigameScreenState.REWARD_POPUP,
                 MinigameScreenState.CONFIRM_POPUP,
                 *MAIN_STATES,

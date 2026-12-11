@@ -32,6 +32,7 @@ class MinigameEventConfig:
     max_upgrades_per_visit: int = 30
     challenge_backoff_sec: float = 15.0
     challenge_start_timeout_sec: float = 10.0
+    challenge_retry_upgrade_count: int = 1
     mission_tap_count: int = 5
     mission_tap_interval_sec: float = 0.5
     max_consecutive_unknown: int = 5
@@ -62,6 +63,8 @@ class MinigameEventConfig:
             raise ValueError("challenge_backoff_sec must be non-negative")
         if self.challenge_start_timeout_sec <= 0:
             raise ValueError("challenge_start_timeout_sec must be positive")
+        if self.challenge_retry_upgrade_count < 0:
+            raise ValueError("challenge_retry_upgrade_count must be non-negative")
         if self.mission_tap_count < 0:
             raise ValueError("mission_tap_count must be non-negative")
         if self.mission_tap_interval_sec <= 0:
@@ -93,6 +96,7 @@ def load_event_config(path: Optional[Path] = None) -> MinigameEventConfig:
         max_upgrades_per_visit=int(raw.get("max_upgrades_per_visit", 30)),
         challenge_backoff_sec=float(raw.get("challenge_backoff_sec", 15.0)),
         challenge_start_timeout_sec=float(raw.get("challenge_start_timeout_sec", 10.0)),
+        challenge_retry_upgrade_count=int(raw.get("challenge_retry_upgrade_count", 1)),
         mission_tap_count=int(raw.get("mission_tap_count", 5)),
         mission_tap_interval_sec=float(raw.get("mission_tap_interval_sec", 0.5)),
         max_consecutive_unknown=int(raw.get("max_consecutive_unknown", 5)),

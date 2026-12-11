@@ -223,6 +223,15 @@ class MinigameObserver:
             if "challenge_result_watermark" in markers
             else 0.0
         )
+        challenge_retry_icon_score = (
+            self._match_marker(norm, "challenge_retry_icon")[0]
+            if "challenge_retry_icon" in markers
+            else 0.0
+        )
+        if "challenge_fail_back_button" in markers:
+            challenge_fail_back_score, challenge_fail_back_pos = self._match_marker(norm, "challenge_fail_back_button")
+        else:
+            challenge_fail_back_score, challenge_fail_back_pos = 0.0, self._point("challenge_fail_back")
 
         chest_ok = chest_score >= float(markers["bag_chest"].get("threshold", 0.85))
         coin_ok = coin_score >= float(markers["coin_icon"].get("threshold", 0.85))
@@ -239,6 +248,10 @@ class MinigameObserver:
             "challenge_running_gem" in markers
             and challenge_running_score >= float(markers["challenge_running_gem"].get("threshold", 0.85))
         )
+        challenge_retry_icon_ok = (
+            "challenge_retry_icon" in markers
+            and challenge_retry_icon_score >= float(markers["challenge_retry_icon"].get("threshold", 0.85))
+        )
         challenge_result_corner_ok = (
             "challenge_result_corner" in markers
             and challenge_result_corner_score >= float(markers["challenge_result_corner"].get("threshold", 0.85))
@@ -248,6 +261,10 @@ class MinigameObserver:
             and challenge_result_watermark_score
             >= float(markers["challenge_result_watermark"].get("threshold", 0.85))
         )
+        challenge_fail_back_ok = (
+            "challenge_fail_back_button" in markers
+            and challenge_fail_back_score >= float(markers["challenge_fail_back_button"].get("threshold", 0.85))
+        )
 
         details: Dict[str, Any] = {
             "bag_chest_score": round(chest_score, 4),
@@ -256,8 +273,10 @@ class MinigameObserver:
             "upgrade_drawer_corner_score": round(upgrade_corner_score, 4),
             "challenge_modal_corner_score": round(challenge_corner_score, 4),
             "challenge_running_gem_score": round(challenge_running_score, 4),
+            "challenge_retry_icon_score": round(challenge_retry_icon_score, 4),
             "challenge_result_corner_score": round(challenge_result_corner_score, 4),
             "challenge_result_watermark_score": round(challenge_result_watermark_score, 4),
+            "challenge_fail_back_score": round(challenge_fail_back_score, 4),
         }
 
         if corner_ok:
@@ -318,7 +337,23 @@ class MinigameObserver:
                 details=details,
             )
 
-        if challenge_running_ok and not (chest_ok and coin_ok):
+        if (
+            challenge_result_corner_ok
+            and challenge_fail_back_ok
+            and not challenge_result_watermark_ok
+            and not corner_ok
+            and not upgrade_corner_ok
+            and not challenge_corner_ok
+            and not (chest_ok and coin_ok)
+        ):
+            return MinigameObservation(
+                screen_state=MinigameScreenState.CHALLENGE_FAILED,
+                confirm_button_pos=challenge_fail_back_pos,
+                timestamp=timestamp,
+                details=details,
+            )
+
+        if (challenge_running_ok or challenge_retry_icon_ok) and not (chest_ok and coin_ok):
             return MinigameObservation(
                 screen_state=MinigameScreenState.CHALLENGE_RUNNING,
                 timestamp=timestamp,

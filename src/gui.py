@@ -60,6 +60,12 @@ if __package__ in (None, ""):
     from src.app_identity import APP_WINDOW_TITLE, resolve_updater_executable, resolve_window_title
     from src.version import APP_VERSION
     from src.failure_report import save_failure_report
+    from src.session_settings import (
+        get_session_settings_path,
+        load_session_settings_store,
+        update_active_session,
+        update_session_settings,
+    )
     from src import i18n
 else:
     from .adb_controller import ADBController
@@ -83,6 +89,12 @@ else:
     from .app_identity import APP_WINDOW_TITLE, resolve_updater_executable, resolve_window_title
     from .version import APP_VERSION
     from .failure_report import save_failure_report
+    from .session_settings import (
+        get_session_settings_path,
+        load_session_settings_store,
+        update_active_session,
+        update_session_settings,
+    )
     from . import i18n
 
 logger = logging.getLogger(__name__)
@@ -249,6 +261,8 @@ class SessionView:
         self.backend_type_var = tk.StringVar(value=initial_backend)
         self.scanned_stove_windows = []
         self._shop_input_syncing = False
+        self._restoring_session_settings = False
+        self._session_settings_save_after_id = None
         self._conn_status_raw = "● 연결 안됨"
         self._last_stats = None
 
@@ -652,6 +666,8 @@ class SessionView:
         self._sync_release_status()
         if i18n.get_language() != i18n.LANG_KO:
             self.apply_ui_language()
+        self._restore_session_settings()
+        self._bind_session_settings_persistence()
 
     def _toggle_log(self):
         self.frame.toggle_log()
@@ -1026,6 +1042,10 @@ class SessionView:
             self.event_upgrade_retry_unit_label.config(text=i18n.tr("회 (0 입력 시 재시도 안 함)"))
         if hasattr(self, "event_auto_challenge_checkbox"):
             self.event_auto_challenge_checkbox.config(text=i18n.tr("자동 도전하기 (초록불 4개 시 진입)"))
+        if hasattr(self, "event_challenge_retry_title_label"):
+            self.event_challenge_retry_title_label.config(text=i18n.tr("도전 재시도 업그레이드 사이클:"))
+        if hasattr(self, "event_challenge_retry_unit_label"):
+            self.event_challenge_retry_unit_label.config(text=i18n.tr("사이클 (0 입력 시 재도전 안 함)"))
         if hasattr(self, "event_guide_label"):
             self.event_guide_label.config(
                 text=i18n.tr("가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)")
@@ -1408,16 +1428,28 @@ class SessionView:
             self.event_settings_frame,
             text="자동 도전하기 (초록불 4개 시 진입)",
             variable=self.event_auto_challenge_var,
+            command=self._update_event_challenge_controls,
         )
         self.event_auto_challenge_checkbox.grid(row=4, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
+
+        self.event_challenge_retry_title_label = ttk.Label(self.event_settings_frame, text="도전 재시도 업그레이드 사이클:")
+        self.event_challenge_retry_title_label.grid(row=5, column=0, sticky=tk.W, padx=5, pady=5)
+        challenge_retry_frame = ttk.Frame(self.event_settings_frame, style="CardInner.TFrame")
+        challenge_retry_frame.grid(row=5, column=1, sticky=tk.W, padx=5, pady=5)
+        self.event_challenge_retry_entry = ttk.Entry(challenge_retry_frame, width=6)
+        self.event_challenge_retry_entry.insert(0, "1")
+        self.event_challenge_retry_entry.pack(side=tk.LEFT)
+        self.event_challenge_retry_unit_label = ttk.Label(challenge_retry_frame, text="사이클 (0 입력 시 재도전 안 함)")
+        self.event_challenge_retry_unit_label.pack(side=tk.LEFT, padx=(4, 0))
 
         self.event_guide_label = ttk.Label(
             self.event_settings_frame,
             text="가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)",
             wraplength=540,
         )
-        self.event_guide_label.grid(row=5, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
+        self.event_guide_label.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
         self._update_event_upgrade_controls()
+        self._update_event_challenge_controls()
 
         event_control_frame = ttk.Frame(self.event_tab, style="CardInner.TFrame", padding=10)
         event_control_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -1516,6 +1548,8 @@ class SessionView:
         for key, entry in threshold_entries.items():
             if key in thresholds:
                 self._replace_entry(entry, thresholds[key])
+        if hasattr(self, "_restore_session_settings"):
+            self._restore_session_settings(shop_only=True)
 
     def apply_remote_gui(self, gui_config):
         if not isinstance(gui_config, dict):
@@ -1726,24 +1760,302 @@ class SessionView:
                 ip, port = device_id.split(":", 1)
                 self._replace_entry(self.ip_entry, ip)
                 self._replace_entry(self.port_entry, port)
+        self._save_session_settings()
 
-    def _on_backend_type_changed(self):
+    @staticmethod
+    def _session_settings_path() -> Path:
+        return get_session_settings_path()
+
+    @staticmethod
+    def _set_entry_value(entry, value) -> None:
+        if entry is None:
+            return
+        state = str(entry.cget("state"))
+        if state == "disabled":
+            entry.configure(state=tk.NORMAL)
+        entry.delete(0, tk.END)
+        entry.insert(0, str(value))
+        if state == "disabled":
+            entry.configure(state=tk.DISABLED)
+
+    def _mode_tab_map(self) -> dict:
+        return {
+            "shop": self.shop_tab,
+            "penguin": self.penguin_tab,
+            "chaos": self.chaos_tab,
+            "event": self.event_tab,
+        }
+
+    def _get_active_mode_tab_id(self) -> str:
+        if not hasattr(self, "mode_notebook"):
+            return "shop"
+        selected = str(self.mode_notebook.select())
+        for tab_id, tab_widget in self._mode_tab_map().items():
+            if str(tab_widget) == selected:
+                return tab_id
+        return "shop"
+
+    def _apply_backend_ui_visibility(self) -> None:
+        if not hasattr(self, "backend_type_var"):
+            return
         backend_type = self.backend_type_var.get()
         if backend_type == "stove":
             self.adb_ctrl_frame.grid_remove()
             self.stove_ctrl_frame.grid(row=1, column=0, sticky=tk.W, padx=0, pady=4)
             self.mumu_checkbox.config(state=tk.DISABLED)
             self.connection_frame.config(text=i18n.tr("연결 설정 (STOVE PC 클라이언트)"))
-            found = self._scan_stove_windows()
-            if found:
-                self._connect_stove()
         else:
             self.stove_ctrl_frame.grid_remove()
             self.adb_ctrl_frame.grid(row=1, column=0, sticky=tk.W, padx=0, pady=4)
             self.mumu_checkbox.config(state=tk.NORMAL)
             self.connection_frame.config(text=i18n.tr("연결 설정 (ADB)"))
-        if hasattr(self, 'frame') and hasattr(self.frame, 'options'):
+        if hasattr(self, "frame") and hasattr(self.frame, "options"):
             self.root.after_idle(self.frame.options._resize)
+
+    def _collect_session_settings(self) -> dict:
+        return {
+            "active_tab": self._get_active_mode_tab_id(),
+            "connection": {
+                "backend_type": self.backend_type_var.get(),
+                "ip": self.ip_entry.get(),
+                "port": self.port_entry.get(),
+                "debug_mode": bool(self.debug_mode_var.get()),
+                "mumu_mode": bool(self.mumu_mode_var.get()),
+            },
+            "shop": {
+                "refresh_count": self.refresh_count_var.get(),
+                "sky_stone_budget": self.sky_stone_budget_var.get(),
+                "natural_refresh": bool(self.natural_refresh_var.get()),
+                "buy_count": self.buy_count_entry.get(),
+                "friendship_point": bool(self.friendship_point_var.get()),
+                "selected_macro_id": getattr(self, "selected_macro_id", "secret_shop"),
+                "thresholds": {
+                    "mystic_medal": self.mystic_medal_threshold.get(),
+                    "covenant_bookmark": self.covenant_bookmark_threshold.get(),
+                    "friendship_point": self.friendship_point_threshold.get(),
+                    "purchase_button": self.purchase_button_threshold.get(),
+                    "buy_button": self.buy_button_threshold.get(),
+                    "refresh_button": self.refresh_button_threshold.get(),
+                },
+            },
+            "penguin": {
+                "cycle_count": self.penguin_cycle_entry.get(),
+            },
+            "chaos": {
+                "target_clears": self.chaos_target_clears_entry.get(),
+                "event_mode": self.chaos_event_mode.get(),
+                "save_unknown": bool(self.chaos_save_unknown.get()),
+                "buy_future_investment": bool(self.chaos_buy_future_investment.get()),
+            },
+            "event": {
+                "bag_interval": self.event_bag_interval_entry.get(),
+                "auto_fever": bool(self.event_auto_fever_var.get()),
+                "auto_upgrade": bool(self.event_auto_upgrade_var.get()),
+                "upgrade_retry_sell_count": self.event_upgrade_retry_entry.get(),
+                "auto_challenge": bool(self.event_auto_challenge_var.get()),
+                "challenge_retry_upgrade_count": self.event_challenge_retry_entry.get(),
+            },
+        }
+
+    def _apply_session_settings_dict(self, saved: dict, *, shop_only: bool = False) -> None:
+        if not isinstance(saved, dict):
+            return
+        self._restoring_session_settings = True
+        try:
+            shop = saved.get("shop")
+            if isinstance(shop, dict):
+                self._shop_input_syncing = True
+                try:
+                    if "refresh_count" in shop:
+                        self.refresh_count_var.set(str(shop["refresh_count"]))
+                    if "sky_stone_budget" in shop:
+                        self.sky_stone_budget_var.set(str(shop["sky_stone_budget"]))
+                finally:
+                    self._shop_input_syncing = False
+                if isinstance(shop.get("natural_refresh"), bool):
+                    self.natural_refresh_var.set(shop["natural_refresh"])
+                if "buy_count" in shop:
+                    self._set_entry_value(self.buy_count_entry, shop["buy_count"])
+                if isinstance(shop.get("friendship_point"), bool):
+                    self.friendship_point_var.set(shop["friendship_point"])
+                thresholds = shop.get("thresholds")
+                if isinstance(thresholds, dict):
+                    threshold_widgets = {
+                        "mystic_medal": self.mystic_medal_threshold,
+                        "covenant_bookmark": self.covenant_bookmark_threshold,
+                        "friendship_point": self.friendship_point_threshold,
+                        "purchase_button": self.purchase_button_threshold,
+                        "buy_button": self.buy_button_threshold,
+                        "refresh_button": self.refresh_button_threshold,
+                    }
+                    for key, widget in threshold_widgets.items():
+                        if key in thresholds:
+                            self._set_entry_value(widget, thresholds[key])
+                macro_id = shop.get("selected_macro_id")
+                if isinstance(macro_id, str) and hasattr(self, "app") and hasattr(self.app, "macro_definitions"):
+                    for index, macro in enumerate(self.app.macro_definitions):
+                        if macro.get("id") == macro_id:
+                            self.macro_combo.current(index)
+                            self.selected_macro_id = macro_id
+                            break
+                self._update_natural_refresh_controls()
+
+            if shop_only:
+                return
+
+            connection = saved.get("connection")
+            if isinstance(connection, dict):
+                backend_type = connection.get("backend_type")
+                if backend_type in ("adb", "stove"):
+                    self.backend_type_var.set(backend_type)
+                    self._apply_backend_ui_visibility()
+                if "ip" in connection:
+                    self._set_entry_value(self.ip_entry, connection["ip"])
+                if "port" in connection:
+                    self._set_entry_value(self.port_entry, connection["port"])
+                if isinstance(connection.get("debug_mode"), bool):
+                    self.debug_mode_var.set(connection["debug_mode"])
+                if isinstance(connection.get("mumu_mode"), bool):
+                    self.mumu_mode_var.set(connection["mumu_mode"])
+
+            penguin = saved.get("penguin")
+            if isinstance(penguin, dict) and "cycle_count" in penguin:
+                self._set_entry_value(self.penguin_cycle_entry, penguin["cycle_count"])
+
+            chaos = saved.get("chaos")
+            if isinstance(chaos, dict):
+                if "target_clears" in chaos:
+                    self._set_entry_value(self.chaos_target_clears_entry, chaos["target_clears"])
+                event_mode = chaos.get("event_mode")
+                if isinstance(event_mode, str) and event_mode:
+                    self.chaos_event_mode.set(event_mode)
+                if isinstance(chaos.get("save_unknown"), bool):
+                    self.chaos_save_unknown.set(chaos["save_unknown"])
+                if isinstance(chaos.get("buy_future_investment"), bool):
+                    self.chaos_buy_future_investment.set(chaos["buy_future_investment"])
+
+            event = saved.get("event")
+            if isinstance(event, dict):
+                if "bag_interval" in event:
+                    self._set_entry_value(self.event_bag_interval_entry, event["bag_interval"])
+                if isinstance(event.get("auto_fever"), bool):
+                    self.event_auto_fever_var.set(event["auto_fever"])
+                if isinstance(event.get("auto_upgrade"), bool):
+                    self.event_auto_upgrade_var.set(event["auto_upgrade"])
+                if "upgrade_retry_sell_count" in event:
+                    self._set_entry_value(self.event_upgrade_retry_entry, event["upgrade_retry_sell_count"])
+                if isinstance(event.get("auto_challenge"), bool):
+                    self.event_auto_challenge_var.set(event["auto_challenge"])
+                if "challenge_retry_upgrade_count" in event:
+                    self._set_entry_value(self.event_challenge_retry_entry, event["challenge_retry_upgrade_count"])
+                self._update_event_upgrade_controls()
+                self._update_event_challenge_controls()
+
+            active_tab = saved.get("active_tab")
+            tab_widget = self._mode_tab_map().get(active_tab)
+            if tab_widget is not None and hasattr(self, "mode_notebook"):
+                try:
+                    if str(self.mode_notebook.tab(tab_widget, "state")) != "disabled":
+                        self.mode_notebook.select(tab_widget)
+                except Exception:
+                    logger.exception("마지막 사용 탭 복원 실패: %s", active_tab)
+        finally:
+            self._restoring_session_settings = False
+
+    def _restore_session_settings(self, *, shop_only: bool = False) -> bool:
+        try:
+            if not hasattr(self, "mode_notebook"):
+                return False
+            data = load_session_settings_store(self._session_settings_path())
+            saved = data.get("sessions", {}).get(self.session_id)
+            if not isinstance(saved, dict) or not saved:
+                return False
+            self._apply_session_settings_dict(saved, shop_only=shop_only)
+            return True
+        except Exception:
+            logger.exception("세션 설정 복원 실패 — 기본 설정을 사용합니다.")
+            return False
+
+    def _cancel_pending_session_settings_save(self) -> None:
+        after_id = getattr(self, "_session_settings_save_after_id", None)
+        if after_id is not None and hasattr(self, "root") and hasattr(self.root, "after_cancel"):
+            try:
+                self.root.after_cancel(after_id)
+            except Exception:
+                pass
+        self._session_settings_save_after_id = None
+
+    def _save_session_settings(self) -> None:
+        if getattr(self, "_restoring_session_settings", False):
+            return
+        self._cancel_pending_session_settings_save()
+        if not hasattr(self, "mode_notebook"):
+            return
+        try:
+            update_session_settings(
+                self._session_settings_path(),
+                self.session_id,
+                self._collect_session_settings(),
+            )
+        except Exception:
+            logger.exception("세션 설정 저장 실패")
+
+    def _schedule_session_settings_save(self, _event=None) -> None:
+        if getattr(self, "_restoring_session_settings", False):
+            return
+        self._cancel_pending_session_settings_save()
+        if hasattr(self, "root") and hasattr(self.root, "after"):
+            self._session_settings_save_after_id = self.root.after(250, self._save_session_settings)
+        else:
+            self._save_session_settings()
+
+    def _bind_session_settings_persistence(self) -> None:
+        for var in (
+            self.backend_type_var,
+            self.debug_mode_var,
+            self.mumu_mode_var,
+            self.natural_refresh_var,
+            self.friendship_point_var,
+            self.chaos_event_mode,
+            self.chaos_save_unknown,
+            self.chaos_buy_future_investment,
+            self.event_auto_fever_var,
+            self.event_auto_upgrade_var,
+            self.event_auto_challenge_var,
+        ):
+            var.trace_add("write", lambda *_args: self._save_session_settings())
+
+        for entry in (
+            self.ip_entry,
+            self.port_entry,
+            self.refresh_count_entry,
+            self.sky_stone_budget_entry,
+            self.buy_count_entry,
+            self.mystic_medal_threshold,
+            self.covenant_bookmark_threshold,
+            self.friendship_point_threshold,
+            self.purchase_button_threshold,
+            self.buy_button_threshold,
+            self.refresh_button_threshold,
+            self.penguin_cycle_entry,
+            self.chaos_target_clears_entry,
+            self.event_bag_interval_entry,
+            self.event_upgrade_retry_entry,
+            self.event_challenge_retry_entry,
+        ):
+            entry.bind("<FocusOut>", lambda _e: self._save_session_settings(), add="+")
+            entry.bind("<KeyRelease>", self._schedule_session_settings_save, add="+")
+
+        self.macro_combo.bind("<<ComboboxSelected>>", lambda _e: self._save_session_settings(), add="+")
+        self.mode_notebook.bind("<<NotebookTabChanged>>", lambda _e: self._save_session_settings(), add="+")
+
+    def _on_backend_type_changed(self):
+        self._apply_backend_ui_visibility()
+        if self.backend_type_var.get() == "stove":
+            found = self._scan_stove_windows()
+            if found:
+                self._connect_stove()
+        self._save_session_settings()
 
     def _scan_stove_windows(self) -> bool:
         with log_session(self.name):
@@ -1995,6 +2307,12 @@ class SessionView:
         state = tk.NORMAL if (not self.is_running and self.event_auto_upgrade_var.get()) else tk.DISABLED
         self.event_upgrade_retry_entry.config(state=state)
 
+    def _update_event_challenge_controls(self):
+        if not hasattr(self, "event_challenge_retry_entry"):
+            return
+        state = tk.NORMAL if (not self.is_running and self.event_auto_challenge_var.get()) else tk.DISABLED
+        self.event_challenge_retry_entry.config(state=state)
+
     def _start_bot(self):
         with log_session(self.name):
             if self.is_running or getattr(self, '_stove_resize_pending', False):
@@ -2043,6 +2361,7 @@ class SessionView:
                 return
 
             selected_macro = self._get_selected_macro()
+            self._save_session_settings()
             runner = selected_macro.get("runner", "secret_shop")
             use_steps = runner == "steps" and not natural_refresh
             if not use_steps and not self._confirm_shop_resolution():
@@ -2119,6 +2438,7 @@ class SessionView:
 
             base_cfg = load_event_config()
             auto_upgrade = bool(self.event_auto_upgrade_var.get())
+            auto_challenge = bool(self.event_auto_challenge_var.get())
             try:
                 upgrade_retry_sell_count = int(self.event_upgrade_retry_entry.get().strip())
                 if upgrade_retry_sell_count < 0:
@@ -2128,15 +2448,25 @@ class SessionView:
                     messagebox.showerror(i18n.tr("오류"), i18n.tr("업그레이드 재시도 판매 횟수는 0 이상의 정수여야 합니다."))
                     return
                 upgrade_retry_sell_count = base_cfg.upgrade_retry_sell_count
+            try:
+                challenge_retry_upgrade_count = int(self.event_challenge_retry_entry.get().strip())
+                if challenge_retry_upgrade_count < 0:
+                    raise ValueError()
+            except ValueError:
+                if auto_challenge:
+                    messagebox.showerror(i18n.tr("오류"), i18n.tr("도전 재시도 업그레이드 사이클은 0 이상의 정수여야 합니다."))
+                    return
+                challenge_retry_upgrade_count = base_cfg.challenge_retry_upgrade_count
 
             self.was_stopped_by_user = False
+            self._save_session_settings()
             self.runtime_dir.mkdir(parents=True, exist_ok=True)
             config = MinigameEventConfig(
                 event_id=base_cfg.event_id,
                 enabled=base_cfg.enabled,
                 auto_fever=bool(self.event_auto_fever_var.get()),
                 auto_upgrade=auto_upgrade,
-                auto_challenge=bool(self.event_auto_challenge_var.get()),
+                auto_challenge=auto_challenge,
                 bag_check_interval_sec=interval_minutes * 60.0,
                 poll_interval_sec=base_cfg.poll_interval_sec,
                 fever_rest_backoff_sec=base_cfg.fever_rest_backoff_sec,
@@ -2148,6 +2478,7 @@ class SessionView:
                 max_upgrades_per_visit=base_cfg.max_upgrades_per_visit,
                 challenge_backoff_sec=base_cfg.challenge_backoff_sec,
                 challenge_start_timeout_sec=base_cfg.challenge_start_timeout_sec,
+                challenge_retry_upgrade_count=challenge_retry_upgrade_count,
                 mission_tap_count=base_cfg.mission_tap_count,
                 mission_tap_interval_sec=base_cfg.mission_tap_interval_sec,
                 max_consecutive_unknown=base_cfg.max_consecutive_unknown,
@@ -2186,6 +2517,7 @@ class SessionView:
                 return
 
             self.was_stopped_by_user = False
+            self._save_session_settings()
 
             try:
                 cycle_count = int(self.penguin_cycle_entry.get())
@@ -2254,6 +2586,7 @@ class SessionView:
             except Exception as exc:
                 messagebox.showerror(i18n.tr("자동 탐사 준비 실패"), i18n.tr(str(exc)))
                 return
+            self._save_session_settings()
             self.was_stopped_by_user = False
             self.is_running = True
             self.current_mode = "chaos"
@@ -2531,6 +2864,8 @@ class SessionView:
             self.is_running = False
 
     def cleanup_on_close(self):
+        if hasattr(self, "_save_session_settings"):
+            self._save_session_settings()
         with log_session(self.name):
             if self.adb_controller:
                 self.adb_controller.disconnect()
@@ -2641,6 +2976,7 @@ class SessionView:
         self.event_auto_upgrade_checkbox.config(state=state)
         self.event_auto_challenge_checkbox.config(state=state)
         self._update_event_upgrade_controls()
+        self._update_event_challenge_controls()
         if running:
             self.buy_count_entry.config(state=tk.DISABLED)
         else:
@@ -2962,12 +3298,15 @@ class SecretShopGUI:
         self.header_actions.lift()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_main_tab_changed, add="+")
 
+        self._restoring_session_tabs = True
         self.sessions = [
             SessionView(self, 1, self.notebook),
             SessionView(self, 2, self.notebook),
         ]
         for session in self.sessions:
             self.notebook.add(session.frame, text=i18n.tr(session.name))
+        self._restore_active_session_tab()
+        self._restoring_session_tabs = False
 
         i18n.add_language_listener(self._on_language_changed)
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
@@ -3022,7 +3361,31 @@ class SecretShopGUI:
         i18n.set_language(lang)
         logger.info("언어가 변경되었습니다: %s", lang)
 
+    def _restore_active_session_tab(self):
+        try:
+            store = load_session_settings_store(SessionView._session_settings_path())
+            active_session = store.get("active_session")
+            for session in self.sessions:
+                if session.session_id == active_session:
+                    self.notebook.select(session.frame)
+                    break
+        except Exception:
+            logger.exception("마지막 선택 세션 복원 실패")
+
+    def _save_active_session_tab(self):
+        if getattr(self, "_restoring_session_tabs", False) or not hasattr(self, "sessions"):
+            return
+        try:
+            selected = str(self.notebook.select())
+            for session in self.sessions:
+                if str(session.frame) == selected:
+                    update_active_session(SessionView._session_settings_path(), session.session_id)
+                    break
+        except Exception:
+            logger.exception("마지막 선택 세션 저장 실패")
+
     def _on_main_tab_changed(self, _event=None):
+        self._save_active_session_tab()
         if hasattr(self, "header_actions"):
             self.header_actions.lift()
         self.support_button.lift()
@@ -3581,6 +3944,8 @@ class SecretShopGUI:
             session._update_macro_dependent_controls()
             session._check_chaos_hero_cost_warning()
             session._restore_chaos_preset()
+            if hasattr(session, "_restore_session_settings") and hasattr(session, "mode_notebook"):
+                session._restore_session_settings()
 
     def _open_support_page(self):
         try:
@@ -3641,6 +4006,7 @@ class SecretShopGUI:
 
         for session in self.sessions:
             session.cleanup_on_close()
+        self._save_active_session_tab()
         try:
             cleanup_adb = ADBController()
             cleanup_adb.kill_server()

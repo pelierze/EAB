@@ -32,6 +32,8 @@ class MinigamePolicy:
         self.sells_since_upgrade_close: int = 0
         self.upgrade_new_checked: bool = False
         self.challenge_backoff_until: Optional[float] = None
+        self.challenge_waiting_for_upgrades: bool = False
+        self.upgrade_cycles_since_challenge_fail: int = 0
 
     def is_bag_check_due(self, now: float) -> bool:
         """Return True when the periodic bag check interval has elapsed."""
@@ -98,7 +100,9 @@ class MinigamePolicy:
         self.upgrade_new_checked = True
 
     def is_challenge_in_backoff(self, now: float) -> bool:
-        """Return True while challenge entry retries are temporarily paused."""
+        """Return True while challenge retries are paused due to backoff or upgrade wait."""
+        if self.challenge_waiting_for_upgrades:
+            return True
         if self.challenge_backoff_until is None:
             return False
         return now < self.challenge_backoff_until
@@ -107,9 +111,31 @@ class MinigamePolicy:
         """Pause repeated challenge attempts briefly after opening/starting or closing."""
         self.challenge_backoff_until = now + self.config.challenge_backoff_sec
 
+    def mark_challenge_failed(self, now: float = 0.0) -> None:
+        """Lock challenge retries after failure until required upgrade cycles complete."""
+        self.challenge_waiting_for_upgrades = True
+        self.upgrade_cycles_since_challenge_fail = 0
+        self.challenge_backoff_until = now + self.config.challenge_backoff_sec
+
+    def record_upgrade_cycle_completed(self) -> bool:
+        """Record a completed upgrade cycle; return True when post-failure challenge lock unlocks."""
+        if not self.challenge_waiting_for_upgrades:
+            return False
+        if self.config.challenge_retry_upgrade_count <= 0:
+            return False
+        self.upgrade_cycles_since_challenge_fail += 1
+        if self.upgrade_cycles_since_challenge_fail >= self.config.challenge_retry_upgrade_count:
+            self.challenge_waiting_for_upgrades = False
+            self.upgrade_cycles_since_challenge_fail = 0
+            self.challenge_backoff_until = None
+            return True
+        return False
+
     def clear_challenge_backoff(self) -> None:
-        """Clear any active challenge retry backoff."""
+        """Clear any active challenge retry backoff and post-failure upgrade wait."""
         self.challenge_backoff_until = None
+        self.challenge_waiting_for_upgrades = False
+        self.upgrade_cycles_since_challenge_fail = 0
 
     def decide(self, observation: MinigameObservation, now: float) -> MinigameDecision:
         """Choose the next minigame action from the latest screen observation."""
@@ -122,6 +148,7 @@ class MinigamePolicy:
             MinigameScreenState.CONFIRM_POPUP,
             MinigameScreenState.REWARD_POPUP,
             MinigameScreenState.CHALLENGE_RESULT,
+            MinigameScreenState.CHALLENGE_FAILED,
         ):
             return MinigameDecision(MinigameAction.CLOSE_POPUP, state.value)
 

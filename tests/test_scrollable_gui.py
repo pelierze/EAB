@@ -6,7 +6,7 @@ from src.log_split_view import LogSplitView
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.gui import SecretShopGUI
+from src.gui import SecretShopGUI, SessionView
 
 
 class SmallWindowTest(unittest.TestCase):
@@ -16,6 +16,20 @@ class SmallWindowTest(unittest.TestCase):
         runtime_patch = patch('src.gui.get_runtime_root', return_value=Path(self.temp.name))
         runtime_patch.start()
         self.addCleanup(runtime_patch.stop)
+        settings_patch = patch.object(
+            SessionView,
+            '_session_settings_path',
+            return_value=Path(self.temp.name) / 'session-settings.json',
+        )
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
+        preset_patch = patch.object(
+            SessionView,
+            '_chaos_preset_path',
+            return_value=Path(self.temp.name) / 'exploration-presets.json',
+        )
+        preset_patch.start()
+        self.addCleanup(preset_patch.stop)
         self.root = tk.Tk()
         self.callback_errors = []
         self.root.report_callback_exception = lambda *error: self.callback_errors.append(error)

@@ -20,6 +20,7 @@ class MinigameScreenState(str, Enum):
     CHALLENGE_OPEN = "challenge_open"
     CHALLENGE_RUNNING = "challenge_running"
     CHALLENGE_RESULT = "challenge_result"
+    CHALLENGE_FAILED = "challenge_failed"
     CONFIRM_POPUP = "confirm_popup"
     REWARD_POPUP = "reward_popup"
 
@@ -71,6 +72,7 @@ class MinigameStats:
     fever_no_effect_backoffs: int = 0
     upgrades_completed: int = 0
     challenges_started: int = 0
+    challenges_failed: int = 0
     mission_claims: int = 0
     unknown_count: int = 0
     start_time: Optional[float] = None

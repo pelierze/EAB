@@ -58,6 +58,7 @@ class TestMinigameEventRegistryAndConfig(unittest.TestCase):
         self.assertEqual(config.fever_rest_backoff_sec, 20.0)
         self.assertEqual(config.bag_transition_timeout_sec, 5.0)
         self.assertEqual(config.upgrade_retry_sell_count, 3)
+        self.assertEqual(config.challenge_retry_upgrade_count, 1)
         self.assertEqual(config.max_consecutive_unknown, 5)
         self.assertIsNone(config.end_time)
 
@@ -82,18 +83,21 @@ class TestMinigameEventRegistryAndConfig(unittest.TestCase):
             MinigameEventConfig(max_consecutive_unknown=0)
         with self.assertRaises(ValueError):
             MinigameEventConfig(upgrade_retry_sell_count=-1)
+        with self.assertRaises(ValueError):
+            MinigameEventConfig(challenge_retry_upgrade_count=-1)
 
     def test_load_custom_config_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "event_config.json"
             path.write_text(
-                '{"event_id": "minigame", "auto_fever": false, "bag_check_interval_sec": 120, "upgrade_retry_sell_count": 5}',
+                '{"event_id": "minigame", "auto_fever": false, "bag_check_interval_sec": 120, "upgrade_retry_sell_count": 5, "challenge_retry_upgrade_count": 2}',
                 encoding="utf-8",
             )
             config = load_event_config(path)
             self.assertFalse(config.auto_fever)
             self.assertEqual(config.bag_check_interval_sec, 120.0)
             self.assertEqual(config.upgrade_retry_sell_count, 5)
+            self.assertEqual(config.challenge_retry_upgrade_count, 2)
 
 
 class TestMinigamePolicy(unittest.TestCase):
@@ -286,6 +290,14 @@ class TestMinigamePolicy(unittest.TestCase):
         self.assertEqual(result_decision.action, MinigameAction.CLOSE_POPUP)
         self.assertEqual(result_decision.reason, "challenge_result")
 
+        fail_obs = MinigameObservation(
+            screen_state=MinigameScreenState.CHALLENGE_FAILED,
+            confirm_button_pos=(580, 516),
+        )
+        fail_decision = self.policy.decide(fail_obs, now=14.0)
+        self.assertEqual(fail_decision.action, MinigameAction.CLOSE_POPUP)
+        self.assertEqual(fail_decision.reason, "challenge_failed")
+
 
 class TestMinigameObserverLanguageIndependent(unittest.TestCase):
     @classmethod
@@ -315,7 +327,9 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
             "challenge_popup_ko": (MinigameScreenState.CHALLENGE_OPEN, False, False, False),
             "challenge_running_1": (MinigameScreenState.CHALLENGE_RUNNING, False, False, False),
             "challenge_running_2": (MinigameScreenState.CHALLENGE_RUNNING, False, False, False),
+            "challenge_running_lightning": (MinigameScreenState.CHALLENGE_RUNNING, False, False, False),
             "challenge_result_ko": (MinigameScreenState.CHALLENGE_RESULT, False, False, False),
+            "challenge_fail_ko": (MinigameScreenState.CHALLENGE_FAILED, False, False, False),
             "levelup_ko": (MinigameScreenState.REWARD_POPUP, False, False, False),
         }
         for key, (state, fever_ready, is_resting, bag_full) in expectations.items():
@@ -331,6 +345,8 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
                     self.assertEqual(obs.confirm_button_pos, (640, 692))
                 if state == MinigameScreenState.CHALLENGE_RESULT:
                     self.assertEqual(obs.confirm_button_pos, (640, 518))
+                if state == MinigameScreenState.CHALLENGE_FAILED:
+                    self.assertEqual(obs.confirm_button_pos, (580, 516))
                 if key == "upgradeenable":
                     self.assertTrue(obs.upgrade_available)
                     self.assertFalse(obs.upgrade_new_badge)
@@ -363,6 +379,16 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
         obs = self.observer.classify_frame(frame)
         self.assertEqual(obs.screen_state, MinigameScreenState.CHALLENGE_RESULT)
         self.assertEqual(obs.confirm_button_pos, (640, 518))
+
+    def test_challenge_fail_ignores_popup_text_changes(self):
+        frame = self.frames["challenge_fail_ko"].copy()
+        # Blank out title, body sentence, and button text captions in Korean.
+        frame[150:200, 440:840] = 0
+        frame[285:405, 340:940] = 255
+        frame[550:575, 530:760] = 0
+        obs = self.observer.classify_frame(frame)
+        self.assertEqual(obs.screen_state, MinigameScreenState.CHALLENGE_FAILED)
+        self.assertEqual(obs.confirm_button_pos, (580, 516))
 
     def test_challenge_popup_requires_all_four_green_dots(self):
         frame = self.frames["challenge_popup_ko"].copy()
@@ -1171,6 +1197,225 @@ class TestMinigameEventBot(unittest.TestCase):
                 self.assertEqual(stats["challenges_started"], 1)
                 self.assertEqual(stats["unknown_count"], 0)
                 self.assertEqual(stats["status"], "stopped")
+
+    def test_challenge_failed_taps_back_and_returns_to_main(self):
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=1.0,
+            bag_transition_timeout_sec=2.0,
+            challenge_start_timeout_sec=10.0,
+            mission_tap_count=0,
+        )
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+
+        fail_obs = MinigameObservation(
+            screen_state=MinigameScreenState.CHALLENGE_FAILED,
+            confirm_button_pos=(580, 516),
+        )
+        main_obs = MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=False)
+        seq = iter([
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=True, challenge_button_pos=(640, 130)),
+            MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_OPEN, challenge_ready=True, confirm_button_pos=(640, 632), details={"popup_challenge_ready": True}),
+            MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_RUNNING),
+            fail_obs,
+            main_obs,
+        ])
+
+        def next_obs():
+            try:
+                return next(seq)
+            except StopIteration:
+                bot.set_user_action("stop")
+                return main_obs
+
+        observer.observe.side_effect = next_obs
+        stats = bot.run()
+
+        executor.open_challenge.assert_called_once()
+        executor.start_challenge.assert_called_once()
+        executor.close_popup.assert_called_once_with(fail_obs)
+        self.assertEqual(stats["challenges_started"], 1)
+        self.assertEqual(stats["challenges_failed"], 1)
+        self.assertEqual(stats["unknown_count"], 0)
+        self.assertEqual(stats["status"], "stopped")
+
+    def test_post_failure_challenge_lock_waits_for_upgrades_and_zero_disables(self):
+        # 1) Unit test policy directly for N=2 upgrade cycles and N=0 (never retry)
+        policy = MinigamePolicy(MinigameEventConfig(challenge_retry_upgrade_count=2), start_time=0.0)
+        obs = MinigameObservation(
+            screen_state=MinigameScreenState.MAIN_ACTIVE,
+            challenge_ready=True,
+            challenge_button_pos=(640, 130),
+        )
+        policy.mark_challenge_failed(now=10.0)
+        policy.mark_bag_checked(1000.0)
+        self.assertEqual(policy.decide(obs, now=1010.0).action, MinigameAction.WAIT)
+        self.assertFalse(policy.record_upgrade_cycle_completed())
+        self.assertEqual(policy.decide(obs, now=1020.0).action, MinigameAction.WAIT)
+        self.assertTrue(policy.record_upgrade_cycle_completed())
+        self.assertEqual(policy.decide(obs, now=1030.0).action, MinigameAction.OPEN_CHALLENGE)
+
+        zero_policy = MinigamePolicy(MinigameEventConfig(challenge_retry_upgrade_count=0), start_time=0.0)
+        zero_policy.mark_challenge_failed(now=10.0)
+        zero_policy.mark_bag_checked(100.0)
+        for step in range(5):
+            self.assertFalse(zero_policy.record_upgrade_cycle_completed())
+            self.assertEqual(zero_policy.decide(obs, now=100.0 + step).action, MinigameAction.WAIT)
+
+        # 2) Full bot test with N=2 cycles:
+        #    - 2 individual upgrades inside 1 visit (= 1 cycle) MUST keep challenge locked
+        #    - 0-upgrade immediate-red visit MUST NOT increment cycle count
+        #    - 2nd upgrade visit with >=1 upgrade (= 2nd cycle) unlocks challenge
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=1.0,
+            bag_transition_timeout_sec=2.0,
+            challenge_start_timeout_sec=10.0,
+            upgrade_retry_sell_count=1,
+            challenge_retry_upgrade_count=2,
+            mission_tap_count=0,
+        )
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+
+        fail_obs = MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_FAILED, confirm_button_pos=(580, 516))
+        main_ready = MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=True, challenge_button_pos=(640, 130))
+        main_ready_with_upgrade = MinigameObservation(
+            screen_state=MinigameScreenState.MAIN_ACTIVE,
+            challenge_ready=True,
+            upgrade_available=True,
+            challenge_button_pos=(640, 130),
+            upgrade_button_pos=(66, 456),
+        )
+        bag_full_obs = MinigameObservation(
+            screen_state=MinigameScreenState.BAG_FULL,
+            bag_full_indicator=True,
+            bag_button_pos=(892, 650),
+        )
+        bag_open_obs = MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": True})
+        seq = iter([
+            fail_obs,
+            # Returned to main with challenge still showing 4 green lights; should NOT open challenge
+            main_ready,
+            # Cycle 1: performs 2 individual upgrades inside a single visit -> closes at red cost
+            main_ready_with_upgrade,
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            # Back on main after Cycle 1 (2 upgrades, 1 cycle): challenge MUST still stay locked
+            main_ready,
+            # Sell bag to unlock next upgrade check
+            bag_full_obs,
+            bag_open_obs,
+            main_ready,
+            # Empty visit: opens drawer and immediately sees red cost (0 upgrades) -> MUST NOT count as a cycle
+            main_ready_with_upgrade,
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            main_ready,
+            # Sell bag again to unlock upgrade check
+            bag_full_obs,
+            bag_open_obs,
+            main_ready,
+            # Cycle 2: performs 1 upgrade -> closes at red cost -> completes 2nd cycle -> unlocks challenge
+            main_ready_with_upgrade,
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            # Back on main after Cycle 2: challenge should now reopen!
+            main_ready,
+            MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_OPEN, challenge_ready=True, confirm_button_pos=(640, 632), details={"popup_challenge_ready": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=False),
+        ])
+        observer.card_changed.return_value = True
+
+        def next_obs():
+            try:
+                return next(seq)
+            except StopIteration:
+                bot.set_user_action("stop")
+                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+
+        observer.observe.side_effect = next_obs
+        stats = bot.run()
+
+        self.assertEqual(stats["challenges_failed"], 1)
+        self.assertEqual(stats["upgrades_completed"], 3)
+        self.assertEqual(stats["bag_clears"], 2)
+        self.assertEqual(stats["challenges_started"], 1)
+        self.assertEqual(executor.open_upgrade.call_count, 3)
+        executor.open_challenge.assert_called_once()
+        executor.start_challenge.assert_called_once()
+
+    def test_post_failure_challenge_retry_zero_never_reopens_after_upgrade(self):
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=1.0,
+            bag_transition_timeout_sec=2.0,
+            challenge_retry_upgrade_count=0,
+            mission_tap_count=0,
+        )
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+        observer.card_changed.return_value = True
+        main_ready = MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=True, challenge_button_pos=(640, 130))
+        seq = iter([
+            MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_FAILED, confirm_button_pos=(580, 516)),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=True, upgrade_available=True, upgrade_button_pos=(66, 456)),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            main_ready,
+            main_ready,
+        ])
+
+        def next_obs():
+            try:
+                return next(seq)
+            except StopIteration:
+                bot.set_user_action("stop")
+                return main_ready
+
+        observer.observe.side_effect = next_obs
+        stats = bot.run()
+
+        self.assertEqual(stats["challenges_failed"], 1)
+        self.assertEqual(stats["upgrades_completed"], 1)
+        self.assertEqual(stats["challenges_started"], 0)
+        executor.open_challenge.assert_not_called()
 
     def test_unknown_failure_retains_recent_frames_and_exports_history_report(self):
         import json as _json

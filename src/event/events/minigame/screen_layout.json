@@ -47,6 +47,16 @@
       "file": "images/event/minigame/templates/states/challenge_result_watermark.png",
       "roi": [921, 391, 123, 123],
       "threshold": 0.85
+    },
+    "challenge_retry_icon": {
+      "file": "images/event/minigame/templates/states/challenge_retry_icon.png",
+      "roi": [94, 618, 52, 52],
+      "threshold": 0.85
+    },
+    "challenge_fail_back_button": {
+      "file": "images/event/minigame/templates/buttons/challenge_fail_back_button.png",
+      "roi": [558, 488, 45, 57],
+      "threshold": 0.85
     }
   },
   "color_regions": {
@@ -122,6 +132,7 @@
     "upgrade_close": [320, 180],
     "challenge_top_button": [640, 130],
     "challenge_popup_button": [640, 632],
-    "challenge_result_confirm": [640, 518]
+    "challenge_result_confirm": [640, 518],
+    "challenge_fail_back": [580, 516]
   }
 }

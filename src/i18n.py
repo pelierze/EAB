@@ -374,6 +374,8 @@ _CATALOG: dict[str, dict[str, str]] = {
         "업그레이드 재시도 판매 횟수:": "Upgrade Retry After Sells:",
         "회 (0 입력 시 재시도 안 함)": "sells (0: do not retry)",
         "자동 도전하기 (초록불 4개 시 진입)": "Auto Challenge (Enter at 4 green lights)",
+        "도전 재시도 업그레이드 사이클:": "Challenge Retry After Upgrade Cycles:",
+        "사이클 (0 입력 시 재도전 안 함)": "cycles (0: do not retry)",
         "가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)": "If a full bag is detected, it sells immediately even before the interval. After upgrades stop, it rechecks after the configured number of bag sells (set 0 to disable retries).",
         "이벤트 시작": "Start Event",
         "이벤트 중지": "Stop Event",
@@ -388,6 +390,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "다음 가방 확인:": "Next Bag Check:",
         "가방 확인 주기는 0보다 큰 숫자(분)여야 합니다.": "Bag check interval must be a number greater than 0 (minutes).",
         "업그레이드 재시도 판매 횟수는 0 이상의 정수여야 합니다.": "Upgrade retry sell count must be an integer of 0 or greater.",
+        "도전 재시도 업그레이드 사이클은 0 이상의 정수여야 합니다.": "Challenge retry upgrade cycles must be an integer of 0 or greater.",
         "{name} 이벤트 실행 중 오류 발생:\n{error}": "An error occurred while running the event in {name}:\n{error}",
 
         # Log Frame
