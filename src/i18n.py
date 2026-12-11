@@ -36,7 +36,7 @@ FEATURE_SUPPORT: dict[str, dict[str, bool]] = {
         "secret_shop": True,
         "dimensional_exploration": True,
         "penguin": True,
-        "event": False,
+        "event": True,
     },
 }
 
@@ -227,6 +227,13 @@ _CATALOG: dict[str, dict[str, str]] = {
         "최신 버전  v{version}": "Up to date  v{version}",
         "새 버전 {version}": "New version {version}",
         "업데이트 후 재시작": "Update & Restart",
+        "프리릴리즈 {version}": "Pre-release {version}",
+        "프리릴리즈 업데이트": "Update Pre-release",
+        "프리릴리즈 업데이트 안내": "Pre-release Update Available",
+        "프리릴리즈 업데이트 진행": "Proceed with Pre-release Update",
+        "⚠️ 이 버전은 테스트용 프리릴리즈입니다. 예기치 않은 오류나 동작 불안정이 발생할 수 있습니다.": "⚠️ This is a pre-release test build. Unexpected errors or instability may occur.",
+        "프리릴리즈 최종 확인": "Confirm Pre-release Update",
+        "프리릴리즈({version})는 테스트 버전으로 예기치 않은 오류나 동작 불안정이 발생할 수 있습니다.\n정말로 이 프리릴리즈로 업데이트하고 재시작하시겠습니까?": "Pre-release ({version}) is a test build and may contain unexpected bugs or instability.\nAre you sure you want to update to this pre-release and restart?",
 
         # ADB Controls
         "IP 주소:": "IP Address:",
@@ -359,6 +366,22 @@ _CATALOG: dict[str, dict[str, str]] = {
 
         # Event Tab
         "현재 지원하는 이벤트가 없습니다": "No active events supported at this time.",
+        "이벤트 설정 (아르티나 키우기)": "Event Settings (Artena's Idle Forge)",
+        "가방 확인 주기:": "Bag Check Interval:",
+        "분": "min",
+        "피버 버튼 자동 사용 (휴식 중 자동 대기)": "Auto-use Fever Button (Wait while resting)",
+        "가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다.": "If a full bag is detected, it sells immediately even before the interval and resumes automatically.",
+        "이벤트 시작": "Start Event",
+        "이벤트 중지": "Stop Event",
+        "실행 중": "Running",
+        "이벤트 통계": "Event Statistics",
+        "가방 확인:": "Bag Checks:",
+        "일괄 판매:": "Sell All:",
+        "피버 발동:": "Fever Used:",
+        "휴식 대기:": "Rest Skips:",
+        "다음 가방 확인:": "Next Bag Check:",
+        "가방 확인 주기는 0보다 큰 숫자(분)여야 합니다.": "Bag check interval must be a number greater than 0 (minutes).",
+        "{name} 이벤트 실행 중 오류 발생:\n{error}": "An error occurred while running the event in {name}:\n{error}",
 
         # Log Frame
         "로그": "Logs",

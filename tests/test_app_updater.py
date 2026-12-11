@@ -144,6 +144,21 @@ class PackageTest(unittest.TestCase):
         r = self.release(); r.version = 'v1.4.4-rc.1'
         with self.assertRaises(ValueError): release_assets(r)
 
+        # Prereleases explicitly flagged prerelease=True allow official prerelease asset pairs.
+        pre_name = 'EAB-v1.4.4-rc.1.zip'
+        pre_sum = pre_name + '.sha256.txt'
+        pre = ReleaseInfo(
+            'v1.4.4-rc.1',
+            'https://github.com/pelierze/EAB/releases/tag/v1.4.4-rc.1',
+            'pre',
+            assets=tuple(
+                {'name': n, 'browser_download_url': 'https://github.com/pelierze/EAB/releases/download/v1.4.4-rc.1/' + n}
+                for n in (pre_name, pre_sum)
+            ),
+            prerelease=True,
+        )
+        self.assertEqual(release_assets(pre)[0], pre_name)
+
     def test_download_failure_does_not_change_install_and_cleans_staging(self):
         target = self.root / 'app'; target.mkdir()
         (target / 'SecretShopBot-E7.exe').write_bytes(b'old')

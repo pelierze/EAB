@@ -26,6 +26,8 @@ datas = collect_images() + collect_runtime_files(SPECPATH) + [
     ('remote_script.json', '.'),
     ('src/chaos/recruitment_layout.json', 'src/chaos'),
     ('src/chaos/node_layout.json', 'src/chaos'),
+    ('src/event/events/minigame/event_config.json', 'src/event/events/minigame'),
+    ('src/event/events/minigame/screen_layout.json', 'src/event/events/minigame'),
 ] + collect_icons() + collect_data_files(
     'rapidocr_onnxruntime',
     includes=['config.yaml', 'models/*.onnx'],
@@ -38,7 +40,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=[
         'cv2', 'numpy', 'PIL', 'tkinter', 'rapidocr_onnxruntime',
-    ] + collect_submodules('src.backend') + collect_submodules('src.core', filter=lambda name: name != 'src.core.process_guard') + collect_submodules('src.display') + collect_submodules('src.finder'),
+    ] + collect_submodules('src.backend') + collect_submodules('src.core', filter=lambda name: name != 'src.core.process_guard') + collect_submodules('src.display') + collect_submodules('src.event') + collect_submodules('src.finder'),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

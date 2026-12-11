@@ -1,0 +1,62 @@
+{
+  "reference_resolution": [1280, 720],
+  "markers": {
+    "bag_chest": {
+      "file": "images/event/minigame/templates/buttons/bag_chest.png",
+      "roi": [809, 608, 42, 38],
+      "threshold": 0.85
+    },
+    "coin_icon": {
+      "file": "images/event/minigame/templates/buttons/coin_icon.png",
+      "roi": [813, 646, 38, 38],
+      "threshold": 0.85
+    },
+    "sell_all_button": {
+      "file": "images/event/minigame/templates/buttons/sell_all_button.png",
+      "roi": [495, 592, 290, 68],
+      "exclusions": [[55, 14, 180, 40]],
+      "threshold": 0.88,
+      "max_error": 0.10
+    },
+    "storage_modal_corner": {
+      "file": "images/event/minigame/templates/states/storage_modal_corner.png",
+      "roi": [225, 62, 50, 50],
+      "threshold": 0.85
+    }
+  },
+  "color_regions": {
+    "bag_full_badge": {
+      "roi": [875, 570, 115, 34],
+      "min_pixels": 1200
+    },
+    "stamina_working": {
+      "roi": [293, 440, 117, 118],
+      "min_pixels": 20
+    },
+    "fever_ready_flame": {
+      "roi": [995, 560, 73, 52],
+      "min_pixels": 600
+    },
+    "fever_active_border": {
+      "roi": [200, 700, 500, 20],
+      "min_pixels": 1000
+    }
+  },
+  "popup_regions": {
+    "levelup_banner": {
+      "white_band_roi": [50, 515, 1180, 40],
+      "min_white_fraction": 0.90,
+      "below_band_roi": [50, 575, 1180, 90],
+      "max_below_mean": 65.0,
+      "top_dim_roi": [20, 15, 230, 45],
+      "max_top_mean": 70.0
+    }
+  },
+  "points": {
+    "bag_area": [892, 650],
+    "fever_button": [1031, 650],
+    "sell_all_button": [640, 626],
+    "modal_close": [640, 692],
+    "mission_box": [1116, 131]
+  }
+}

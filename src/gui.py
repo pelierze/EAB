@@ -52,7 +52,8 @@ if __package__ in (None, ""):
     from src.image_matcher import ImageMatcher, read_image, matching_failure_guidance
     from src.json_macro_engine import JsonMacroEngine
     from src.penguin_bot import PenguinBot
-    from src.release_checker import get_available_update
+    from src.event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
+    from src.release_checker import get_available_update, get_available_updates
     from src.update_dialog import UpdateConfirmationDialog
     from src.remote_script import RemoteScriptUpdater
     from src.secret_shop_bot import SecretShopBot
@@ -74,7 +75,8 @@ else:
     from .image_matcher import ImageMatcher, read_image, matching_failure_guidance
     from .json_macro_engine import JsonMacroEngine
     from .penguin_bot import PenguinBot
-    from .release_checker import get_available_update
+    from .event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
+    from .release_checker import get_available_update, get_available_updates
     from .update_dialog import UpdateConfirmationDialog
     from .remote_script import RemoteScriptUpdater
     from .secret_shop_bot import SecretShopBot
@@ -329,6 +331,24 @@ class SessionView:
         )
         self.release_link_btn.pack(anchor="e", pady=(8, 0))
         self.release_link_btn.pack_forget()
+
+        self.prerelease_status_label = ttk.Label(
+            self.release_info_frame,
+            text="",
+            foreground="#C46A1A",
+            style="StatusInline.TLabel",
+        )
+        self.prerelease_status_label.pack(anchor="e")
+        self.prerelease_status_label.pack_forget()
+
+        self.prerelease_link_btn = ttk.Button(
+            self.release_info_frame,
+            text="프리릴리즈 업데이트",
+            style="Secondary.TButton",
+            command=self._open_prerelease_page,
+        )
+        self.prerelease_link_btn.pack(anchor="e", pady=(4, 0))
+        self.prerelease_link_btn.pack_forget()
 
         # Row 1-A: ADB 연결 컨트롤 프레임
         self.adb_ctrl_frame = ttk.Frame(self.connection_frame)
@@ -768,6 +788,8 @@ class SessionView:
         self.log_frame.configure(style="Card.TFrame")
         self.penguin_settings_frame.configure(style="Card.TLabelframe")
         self.penguin_stats_frame.configure(style="Card.TLabelframe")
+        self.event_settings_frame.configure(style="Card.TLabelframe")
+        self.event_stats_frame.configure(style="Card.TLabelframe")
 
         accent_buttons = [
             self.scan_btn,
@@ -778,6 +800,7 @@ class SessionView:
             self.penguin_start_btn,
             self.chaos_start_btn,
             self.chaos_resume_btn,
+            self.event_start_btn,
         ]
         for button in accent_buttons:
             button.configure(style="Accent.TButton")
@@ -790,6 +813,7 @@ class SessionView:
             self.penguin_stop_btn,
             self.chaos_stop_btn,
             self.chaos_pause_btn,
+            self.event_stop_btn,
         ]
         for button in subtle_buttons:
             button.configure(style="Secondary.TButton")
@@ -805,6 +829,11 @@ class SessionView:
             self.penguin_cycle_label,
             self.penguin_attempt_label,
             self.penguin_purchase_label,
+            self.event_bag_check_label,
+            self.event_bag_clear_label,
+            self.event_fever_label,
+            self.event_rest_skip_label,
+            self.event_next_bag_label,
         ]
         for widget in stat_value_widgets:
             widget.configure(style="StatValue.TLabel")
@@ -825,19 +854,32 @@ class SessionView:
 
     def _sync_release_status(self):
         release = getattr(self.app, "release_info", None)
+        prerelease = getattr(self.app, "prerelease_info", None)
         if not getattr(self.app, "release_check_complete", False):
             self.release_status_label.configure(text=i18n.tr("릴리즈 확인 중..."))
             self.release_link_btn.pack_forget()
+            self.prerelease_status_label.pack_forget()
+            self.prerelease_link_btn.pack_forget()
             return
 
         if not release:
             self.release_status_label.configure(text=i18n.tr("최신 버전  v{version}", version=APP_VERSION))
             self.release_link_btn.pack_forget()
-            return
+        else:
+            self.release_status_label.configure(text=i18n.tr("새 버전 {version}", version=release.version))
+            self.release_link_btn.configure(text=i18n.tr("업데이트 후 재시작"))
+            self.release_link_btn.pack(anchor="e", pady=(8, 0))
 
-        self.release_status_label.configure(text=i18n.tr("새 버전 {version}", version=release.version))
-        self.release_link_btn.configure(text=i18n.tr("업데이트 후 재시작"))
-        self.release_link_btn.pack(anchor="e", pady=(8, 0))
+        if prerelease:
+            self.prerelease_status_label.configure(
+                text=i18n.tr("프리릴리즈 {version}", version=prerelease.version)
+            )
+            self.prerelease_status_label.pack(anchor="e", pady=(6, 0))
+            self.prerelease_link_btn.configure(text=i18n.tr("프리릴리즈 업데이트"))
+            self.prerelease_link_btn.pack(anchor="e", pady=(4, 0))
+        else:
+            self.prerelease_status_label.pack_forget()
+            self.prerelease_link_btn.pack_forget()
 
     def _set_connection_status(self, raw_text: str, foreground: str = None):
         self._conn_status_raw = raw_text
@@ -966,15 +1008,44 @@ class SessionView:
 
         self._apply_chaos_ui_language()
 
-        if hasattr(self, "event_notice_label"):
-            self.event_notice_label.config(text=i18n.tr("현재 지원하는 이벤트가 없습니다"))
+        if hasattr(self, "event_settings_frame"):
+            self.event_settings_frame.config(text=i18n.tr("이벤트 설정 (아르티나 키우기)"))
+        if hasattr(self, "event_interval_title_label"):
+            self.event_interval_title_label.config(text=i18n.tr("가방 확인 주기:"))
+        if hasattr(self, "event_interval_unit_label"):
+            self.event_interval_unit_label.config(text=i18n.tr("분"))
+        if hasattr(self, "event_auto_fever_checkbox"):
+            self.event_auto_fever_checkbox.config(text=i18n.tr("피버 버튼 자동 사용 (휴식 중 자동 대기)"))
+        if hasattr(self, "event_guide_label"):
+            self.event_guide_label.config(text=i18n.tr("가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다."))
+        if hasattr(self, "event_start_btn"):
+            self.event_start_btn.config(text=i18n.tr("이벤트 시작"))
+        if hasattr(self, "event_stop_btn"):
+            self.event_stop_btn.config(text=i18n.tr("이벤트 중지"))
+        if hasattr(self, "event_status_label"):
+            self.event_status_label.config(text=i18n.tr(getattr(self, "_event_status_raw", "대기 중")))
+        if hasattr(self, "event_stats_frame"):
+            self.event_stats_frame.config(text=i18n.tr("이벤트 통계"))
+        if hasattr(self, "event_bag_check_title_label"):
+            self.event_bag_check_title_label.config(text=i18n.tr("가방 확인:"))
+        if hasattr(self, "event_bag_clear_title_label"):
+            self.event_bag_clear_title_label.config(text=i18n.tr("일괄 판매:"))
+        if hasattr(self, "event_fever_title_label"):
+            self.event_fever_title_label.config(text=i18n.tr("피버 발동:"))
+        if hasattr(self, "event_rest_skip_title_label"):
+            self.event_rest_skip_title_label.config(text=i18n.tr("휴식 대기:"))
+        if hasattr(self, "event_next_bag_title_label"):
+            self.event_next_bag_title_label.config(text=i18n.tr("다음 가방 확인:"))
 
         self.log_title_label.config(text=i18n.tr("로그"))
         self.clear_log_btn.config(text=i18n.tr("로그 클리어"))
         self.expand_log_btn.config(text=i18n.tr('옵션 다시 보기' if self.frame.expanded else '로그 확대'))
 
     def _open_release_page(self):
-        self.app._request_app_update()
+        self.app._request_app_update(getattr(self.app, "release_info", None))
+
+    def _open_prerelease_page(self):
+        self.app._request_app_update(getattr(self.app, "prerelease_info", None))
 
     def add_log_handler(self):
         text_handler = TextHandler(self.log_text, self.name)
@@ -1276,12 +1347,83 @@ class SessionView:
                     logger.warning('탐사 프리셋 임시 파일 정리 실패: %s', temporary)
 
     def _create_event_widgets(self):
-        self.event_notice_label = ttk.Label(
-            self.event_tab,
-            text="현재 지원하는 이벤트가 없습니다",
-            padding=20,
+        self.event_settings_frame = ttk.LabelFrame(self.event_tab, text="이벤트 설정 (아르티나 키우기)", padding=10)
+        self.event_settings_frame.pack(fill=tk.X, padx=10, pady=5)
+
+        self.event_interval_title_label = ttk.Label(self.event_settings_frame, text="가방 확인 주기:")
+        self.event_interval_title_label.grid(row=0, column=0, sticky=tk.W, padx=5, pady=5)
+        interval_frame = ttk.Frame(self.event_settings_frame, style="CardInner.TFrame")
+        interval_frame.grid(row=0, column=1, sticky=tk.W, padx=5, pady=5)
+        self.event_bag_interval_entry = ttk.Entry(interval_frame, width=6)
+        self.event_bag_interval_entry.insert(0, "5")
+        self.event_bag_interval_entry.pack(side=tk.LEFT)
+        self.event_interval_unit_label = ttk.Label(interval_frame, text="분")
+        self.event_interval_unit_label.pack(side=tk.LEFT, padx=(4, 0))
+
+        self.event_auto_fever_var = tk.BooleanVar(value=True)
+        self.event_auto_fever_checkbox = ttk.Checkbutton(
+            self.event_settings_frame,
+            text="피버 버튼 자동 사용 (휴식 중 자동 대기)",
+            variable=self.event_auto_fever_var,
         )
-        self.event_notice_label.pack(fill=tk.X, padx=10, pady=5)
+        self.event_auto_fever_checkbox.grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
+
+        self.event_guide_label = ttk.Label(
+            self.event_settings_frame,
+            text="가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다.",
+            wraplength=540,
+        )
+        self.event_guide_label.grid(row=2, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
+
+        event_control_frame = ttk.Frame(self.event_tab, style="CardInner.TFrame", padding=10)
+        event_control_frame.pack(fill=tk.X, padx=10, pady=5)
+        self.event_start_btn = ttk.Button(
+            event_control_frame,
+            text="이벤트 시작",
+            command=self._start_event_bot,
+            state=tk.DISABLED,
+        )
+        self.event_start_btn.pack(side=tk.LEFT, padx=5)
+        self.event_stop_btn = ttk.Button(
+            event_control_frame,
+            text="이벤트 중지",
+            command=self._stop_bot,
+            state=tk.DISABLED,
+        )
+        self.event_stop_btn.pack(side=tk.LEFT, padx=5)
+        self._event_status_raw = "대기 중"
+        self.event_status_label = ttk.Label(event_control_frame, text=i18n.tr(self._event_status_raw), wraplength=420)
+        self.event_status_label.pack(side=tk.LEFT, padx=10)
+
+        self.event_stats_frame = ttk.LabelFrame(self.event_tab, text="이벤트 통계", padding=10)
+        self.event_stats_frame.pack(fill=tk.X, padx=10, pady=5)
+        stats_grid = ttk.Frame(self.event_stats_frame, style="CardInner.TFrame")
+        stats_grid.pack(fill=tk.X)
+
+        self.event_bag_check_title_label = ttk.Label(stats_grid, text="가방 확인:")
+        self.event_bag_check_title_label.grid(row=0, column=0, sticky=tk.W, padx=5, pady=2)
+        self.event_bag_check_label = ttk.Label(stats_grid, text="0", font=("맑은 고딕", 10, "bold"))
+        self.event_bag_check_label.grid(row=0, column=1, sticky=tk.W, padx=5, pady=2)
+
+        self.event_bag_clear_title_label = ttk.Label(stats_grid, text="일괄 판매:")
+        self.event_bag_clear_title_label.grid(row=0, column=2, sticky=tk.W, padx=5, pady=2)
+        self.event_bag_clear_label = ttk.Label(stats_grid, text="0", font=("맑은 고딕", 10, "bold"))
+        self.event_bag_clear_label.grid(row=0, column=3, sticky=tk.W, padx=5, pady=2)
+
+        self.event_fever_title_label = ttk.Label(stats_grid, text="피버 발동:")
+        self.event_fever_title_label.grid(row=0, column=4, sticky=tk.W, padx=5, pady=2)
+        self.event_fever_label = ttk.Label(stats_grid, text="0", font=("맑은 고딕", 10, "bold"))
+        self.event_fever_label.grid(row=0, column=5, sticky=tk.W, padx=5, pady=2)
+
+        self.event_rest_skip_title_label = ttk.Label(stats_grid, text="휴식 대기:")
+        self.event_rest_skip_title_label.grid(row=1, column=0, sticky=tk.W, padx=5, pady=2)
+        self.event_rest_skip_label = ttk.Label(stats_grid, text="0", font=("맑은 고딕", 10, "bold"))
+        self.event_rest_skip_label.grid(row=1, column=1, sticky=tk.W, padx=5, pady=2)
+
+        self.event_next_bag_title_label = ttk.Label(stats_grid, text="다음 가방 확인:")
+        self.event_next_bag_title_label.grid(row=1, column=2, sticky=tk.W, padx=5, pady=2)
+        self.event_next_bag_label = ttk.Label(stats_grid, text="-", font=("맑은 고딕", 10, "bold"))
+        self.event_next_bag_label.grid(row=1, column=3, columnspan=3, sticky=tk.W, padx=5, pady=2)
 
 
     def refresh_macro_combo(self):
@@ -1715,6 +1857,7 @@ class SessionView:
             self.start_btn.config(state=tk.NORMAL)
             self.penguin_start_btn.config(state=tk.NORMAL)
             self.chaos_start_btn.config(state=tk.NORMAL)
+            self.event_start_btn.config(state=tk.NORMAL)
             self.test_btn.config(state=tk.NORMAL)
             self.connect_btn.config(state=tk.DISABLED)
             self.disconnect_btn.config(state=tk.NORMAL)
@@ -1761,6 +1904,7 @@ class SessionView:
                     self.start_btn.config(state=tk.NORMAL)
                     self.penguin_start_btn.config(state=tk.NORMAL)
                     self.chaos_start_btn.config(state=tk.NORMAL)
+                    self.event_start_btn.config(state=tk.NORMAL)
                     self.test_btn.config(state=tk.NORMAL)
                     self.connect_btn.config(state=tk.DISABLED)
                     self.disconnect_btn.config(state=tk.NORMAL)
@@ -1896,6 +2040,61 @@ class SessionView:
             return True
         return ShopResolutionDialog(self.root.winfo_toplevel(), size).result is True
 
+
+    def _start_event_bot(self):
+        with log_session(self.name):
+            if self.is_running or getattr(self, "_stove_resize_pending", False):
+                return
+            if not self.adb_controller:
+                messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+
+            try:
+                interval_minutes = float(self.event_bag_interval_entry.get().strip())
+                if interval_minutes <= 0:
+                    raise ValueError()
+            except ValueError:
+                messagebox.showerror(i18n.tr("오류"), i18n.tr("가방 확인 주기는 0보다 큰 숫자(분)여야 합니다."))
+                return
+
+            self.was_stopped_by_user = False
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            base_cfg = load_event_config()
+            config = MinigameEventConfig(
+                event_id=base_cfg.event_id,
+                enabled=base_cfg.enabled,
+                auto_fever=bool(self.event_auto_fever_var.get()),
+                bag_check_interval_sec=interval_minutes * 60.0,
+                poll_interval_sec=base_cfg.poll_interval_sec,
+                fever_rest_backoff_sec=base_cfg.fever_rest_backoff_sec,
+                fever_verify_timeout_sec=base_cfg.fever_verify_timeout_sec,
+                bag_transition_timeout_sec=base_cfg.bag_transition_timeout_sec,
+                mission_tap_count=base_cfg.mission_tap_count,
+                mission_tap_interval_sec=base_cfg.mission_tap_interval_sec,
+                max_consecutive_unknown=base_cfg.max_consecutive_unknown,
+                end_time=base_cfg.end_time,
+            )
+            self.bot = MinigameEventBot(
+                self.adb_controller,
+                config=config,
+                resource_dir=get_resource_root(),
+                runtime_dir=self.runtime_dir,
+                debug_mode=self.debug_mode_var.get(),
+            )
+            self.is_running = True
+            self.current_mode = "event"
+            self._event_status_raw = "실행 중"
+            self.event_status_label.config(text=i18n.tr(self._event_status_raw))
+            self._set_running_ui(True)
+            self._update_event_stats({
+                "bag_checks": 0,
+                "bag_clears": 0,
+                "fever_activations": 0,
+                "fever_rest_skips": 0,
+                "next_bag_check_sec": int(round(config.bag_check_interval_sec)),
+            })
+            self.bot_thread = threading.Thread(target=self._run_event_bot, daemon=True)
+            self.bot_thread.start()
 
     def _start_penguin_bot(self):
         with log_session(self.name):
@@ -2104,6 +2303,40 @@ class SessionView:
                         self.root.after(0, self._play_complete_sound)
 
 
+    def _run_event_bot(self):
+        with log_session(self.name):
+            has_error = False
+            try:
+                self.root.after(500, self._update_running_state)
+                final_stats = self.bot.run()
+                self.root.after(0, lambda: self._update_event_stats(final_stats))
+                if final_stats.get("status") == "failed":
+                    has_error = True
+                    self._save_failure_report(final_stats)
+                    self._event_status_raw = "실행 오류"
+                else:
+                    self._event_status_raw = "대기 중"
+                if not self.app.is_closing:
+                    self.root.after(0, lambda: self.event_status_label.config(text=i18n.tr(self._event_status_raw)))
+                self.log(self._format_event_summary("이벤트 자동화 중지" if has_error else "이벤트 자동화 종료", final_stats))
+            except Exception as e:
+                has_error = True
+                logger.error("이벤트 실행 중 오류: %s", e, exc_info=True)
+                self._save_failure_report({"status": "failed", "reason": str(e)})
+                self._event_status_raw = "실행 오류"
+                if not self.app.is_closing:
+                    self.root.after(0, lambda: self.event_status_label.config(text=i18n.tr(self._event_status_raw)))
+                    self.root.after(0, lambda error=str(e): messagebox.showerror(
+                        i18n.tr("오류"), i18n.tr("{name} 이벤트 실행 중 오류 발생:\n{error}", name=i18n.tr(self.name), error=error)))
+            finally:
+                self.is_running = False
+                if not self.app.is_closing:
+                    self.root.after(0, lambda: self._set_running_ui(False))
+                    if self.was_stopped_by_user or has_error:
+                        self.root.after(0, self._play_stopped_sound)
+                    else:
+                        self.root.after(0, self._play_complete_sound)
+
     def _update_running_state(self):
         if self.is_running and self.bot:
             stats = self.bot.get_stats()
@@ -2112,6 +2345,8 @@ class SessionView:
             elif self.current_mode == "chaos":
                 self._update_chaos_stats(stats)
                 self._update_chaos_pause_controls()
+            elif self.current_mode == "event":
+                self._update_event_stats(stats)
             else:
                 self._update_stats(stats)
 
@@ -2175,6 +2410,10 @@ class SessionView:
                 stats = self.bot.get_stats()
                 if self.current_mode == "penguin":
                     self.log(self._format_penguin_summary("펭귄 구매 중지", stats))
+                elif self.current_mode == "event":
+                    self._event_status_raw = "대기 중"
+                    self.event_status_label.config(text=i18n.tr(self._event_status_raw))
+                    self.log(self._format_event_summary("이벤트 자동화 중지", stats))
                 elif stats.get("total_refreshes", 0) > 0:
                     self.log(self._format_stats_summary("⛔ 자동화 중지", stats))
                 else:
@@ -2241,6 +2480,8 @@ class SessionView:
             self.penguin_stop_btn.config(state=tk.DISABLED)
             self.chaos_start_btn.config(state=tk.DISABLED)
             self.chaos_stop_btn.config(state=tk.DISABLED)
+            self.event_start_btn.config(state=tk.DISABLED)
+            self.event_stop_btn.config(state=tk.DISABLED)
             self.test_btn.config(state=tk.DISABLED)
             self.connect_btn.config(state=tk.NORMAL)
             self.disconnect_btn.config(state=tk.DISABLED)
@@ -2261,6 +2502,8 @@ class SessionView:
             self.penguin_stop_btn.config(state=tk.DISABLED)
             self.chaos_start_btn.config(state=tk.DISABLED)
             self.chaos_stop_btn.config(state=tk.DISABLED)
+            self.event_start_btn.config(state=tk.DISABLED)
+            self.event_stop_btn.config(state=tk.DISABLED)
             self.test_btn.config(state=tk.DISABLED)
             self.connect_btn.config(state=tk.NORMAL)
             self.disconnect_btn.config(state=tk.DISABLED)
@@ -2280,7 +2523,9 @@ class SessionView:
         self.start_btn.config(state=tk.DISABLED if running else (tk.NORMAL if self.adb_controller else tk.DISABLED))
         self.penguin_start_btn.config(state=tk.DISABLED if running else (tk.NORMAL if self.adb_controller else tk.DISABLED))
         self.chaos_start_btn.config(state=tk.DISABLED if running else (tk.NORMAL if self.adb_controller else tk.DISABLED))
+        self.event_start_btn.config(state=tk.DISABLED if running else (tk.NORMAL if self.adb_controller else tk.DISABLED))
         self.chaos_stop_btn.config(state=tk.NORMAL if running and self.current_mode == "chaos" else tk.DISABLED)
+        self.event_stop_btn.config(state=tk.NORMAL if running and self.current_mode == "event" else tk.DISABLED)
         self._update_chaos_pause_controls(running)
         for combo in self.chaos_hero_combos.values():
             combo.config(state=tk.DISABLED if running else "readonly")
@@ -2310,6 +2555,8 @@ class SessionView:
         ):
             entry.config(state=state)
         self.penguin_cycle_entry.config(state=state)
+        self.event_bag_interval_entry.config(state=state)
+        self.event_auto_fever_checkbox.config(state=state)
         if running:
             self.buy_count_entry.config(state=tk.DISABLED)
         else:
@@ -2353,6 +2600,18 @@ class SessionView:
         self.penguin_cycle_label.config(text=str(stats.get("cycles_completed", 0)))
         self.penguin_attempt_label.config(text=str(stats.get("purchase_attempts", 0)))
         self.penguin_purchase_label.config(text=str(stats.get("penguins_bought", 0)))
+
+    def _update_event_stats(self, stats):
+        self.event_bag_check_label.config(text=str(stats.get("bag_checks", 0)))
+        self.event_bag_clear_label.config(text=str(stats.get("bag_clears", 0)))
+        self.event_fever_label.config(text=str(stats.get("fever_activations", 0)))
+        self.event_rest_skip_label.config(text=str(stats.get("fever_rest_skips", 0)))
+        next_sec = stats.get("next_bag_check_sec")
+        if next_sec is None or not self.is_running:
+            self.event_next_bag_label.config(text="-")
+        else:
+            minutes, seconds = divmod(max(0, int(next_sec)), 60)
+            self.event_next_bag_label.config(text=f"{minutes:02d}:{seconds:02d}")
 
 
     def _format_stats_summary(self, title, stats):
@@ -2428,6 +2687,20 @@ class SessionView:
             f"- 완료 사이클: {stats.get('cycles_completed', 0)}회\n"
             f"- 구매 시도: {stats.get('purchase_attempts', 0)}회\n"
             f"- 구매 완료: {stats.get('penguins_bought', 0)}회\n"
+            f"- 소요 시간: {elapsed}\n"
+            f"{'=' * 42}"
+        )
+
+    def _format_event_summary(self, title, stats):
+        elapsed = self._format_elapsed_seconds(stats.get("elapsed_time", 0))
+        return (
+            f"\n{'=' * 42}\n"
+            f"{title}\n"
+            f"- 가방 확인: {stats.get('bag_checks', 0)}회\n"
+            f"- 일괄 판매: {stats.get('bag_clears', 0)}회\n"
+            f"- 피버 발동: {stats.get('fever_activations', 0)}회\n"
+            f"- 휴식 대기: {stats.get('fever_rest_skips', 0)}회\n"
+            f"- 미션 수령: {stats.get('mission_claims', 0)}회\n"
             f"- 소요 시간: {elapsed}\n"
             f"{'=' * 42}"
         )
@@ -2571,8 +2844,11 @@ class SecretShopGUI:
         self.remote_settings = {}
         self.macro_definitions = [self._default_macro_definition()]
         self.release_info = None
+        self.prerelease_info = None
         self.release_prompted = False
+        self.prerelease_prompted = False
         self.release_check_complete = False
+        self._active_update_release = None
         self.window_icon_image = None
 
         self._apply_modern_style()
@@ -2999,8 +3275,8 @@ class SecretShopGUI:
         self.root.after(0, lambda: self._apply_settings_update(config, source))
 
     def _load_release_update(self):
-        release = get_available_update()
-        self.root.after(0, lambda: self._apply_release_update(release))
+        release, prerelease = get_available_updates()
+        self.root.after(0, lambda: self._apply_release_update(release, prerelease))
 
     def _apply_settings_update(self, config, source):
         if self.is_closing:
@@ -3024,32 +3300,37 @@ class SecretShopGUI:
         version = config.get("script_version", config.get("config_version", "unknown"))
         logger.info("원격 스크립트 동기화 완료 (%s, 버전: %s)", source, version)
 
-    def _apply_release_update(self, release):
+    def _apply_release_update(self, release, prerelease=None):
         if self.is_closing:
             return
 
         self.release_check_complete = True
         self.release_info = release
+        self.prerelease_info = prerelease
         for session in self.sessions:
             session._sync_release_status()
 
-        if not release:
-            return
+        if release:
+            logger.info("새 릴리즈를 확인했습니다: %s (%s)", release.version, release.url)
+        if prerelease:
+            logger.info("새 프리릴리즈를 확인했습니다: %s (%s)", prerelease.version, prerelease.url)
 
-        logger.info("새 릴리즈를 확인했습니다: %s (%s)", release.version, release.url)
-
-        if not self.release_prompted:
+        if release and not self.release_prompted:
             self.release_prompted = True
-            self._request_app_update()
+            self._request_app_update(release)
+        elif not release and prerelease and not self.prerelease_prompted:
+            self.prerelease_prompted = True
+            self._request_app_update(prerelease)
 
-    def _request_app_update(self):
-        if self.is_closing or self.update_in_progress or not self.release_info:
+    def _request_app_update(self, release=None):
+        target_release = release if release is not None else getattr(self, "release_info", None)
+        if self.is_closing or self.update_in_progress or not target_release:
             return
         if not getattr(sys, 'frozen', False):
-            self._open_release_page()
+            self._open_release_page(target_release)
             return
         try:
-            release_assets(self.release_info)
+            release_assets(target_release)
             try:
                 resolve_updater_executable(Path(sys.executable).parent)
             except ValueError:
@@ -3060,11 +3341,24 @@ class SecretShopGUI:
                 i18n.tr('{error}\n\n다운로드 페이지를 여시겠습니까?', error=i18n.tr(str(exc))),
                 parent=self.root,
             ):
-                self._open_release_page()
+                self._open_release_page(target_release)
             return
-        if not UpdateConfirmationDialog(self.root, self.release_info, APP_VERSION,
-                                        self._open_release_page).confirmed:
+        if not UpdateConfirmationDialog(self.root, target_release, APP_VERSION,
+                                        lambda r=target_release: self._open_release_page(r)).confirmed:
             return
+        if getattr(target_release, 'prerelease', False):
+            if not messagebox.askyesno(
+                i18n.tr('프리릴리즈 최종 확인'),
+                i18n.tr(
+                    '프리릴리즈({version})는 테스트 버전으로 예기치 않은 오류나 동작 불안정이 발생할 수 있습니다.\n정말로 이 프리릴리즈로 업데이트하고 재시작하시겠습니까?',
+                    version=target_release.version,
+                ),
+                icon='warning',
+                default='no',
+                parent=self.root,
+            ):
+                return
+        self._active_update_release = target_release
         self.update_in_progress = True
         self.update_window = tk.Toplevel(self.root)
         self.update_window.title(i18n.tr('앱 업데이트'))
@@ -3080,7 +3374,8 @@ class SecretShopGUI:
 
     def _download_app_update(self):
         try:
-            plan = prepare_update(self.release_info, Path(sys.executable).parent,
+            target_release = getattr(self, '_active_update_release', None) or self.release_info
+            plan = prepare_update(target_release, Path(sys.executable).parent,
                 lambda text: self.root.after(0, lambda value=text: self.update_status.configure(text=value)))
             self.root.after(0, lambda: self._app_update_downloaded(plan))
         except Exception as exc:
@@ -3214,11 +3509,12 @@ class SecretShopGUI:
             parent=self.root,
         )
 
-    def _open_release_page(self):
-        if not self.release_info or not self.release_info.url:
+    def _open_release_page(self, release=None):
+        target = release if release is not None else getattr(self, "release_info", None)
+        if not target or not target.url:
             return
         try:
-            webbrowser.open(self.release_info.url)
+            webbrowser.open(target.url)
         except Exception as exc:
             logger.error("릴리즈 페이지를 열지 못했습니다: %s", exc)
 

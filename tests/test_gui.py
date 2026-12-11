@@ -393,6 +393,44 @@ class UpdateLifecycleTest(unittest.TestCase):
         self.assertFalse(app.update_in_progress)
         self.assertIs(prompt.call_args.args[1], app.release_info)
 
+    @patch('src.gui.messagebox.askyesno')
+    @patch('src.gui.UpdateConfirmationDialog')
+    def test_prerelease_update_requires_double_confirmation(self, prompt, askyesno):
+        from src.release_checker import ReleaseInfo
+        app = self.app(); app.update_in_progress = False
+        app.release_info = None
+        pre = ReleaseInfo('v9.0.0-beta.1', 'https://github.com/pelierze/EAB/releases/tag/v9.0.0-beta.1', 'beta', prerelease=True)
+        app.prerelease_info = pre
+        prompt.return_value.confirmed = True
+
+        # Declining the second confirmation blocks download.
+        askyesno.return_value = False
+        with patch('src.gui.sys.frozen', True, create=True), \
+             patch('src.gui.release_assets'), \
+             patch('src.gui.resolve_updater_executable'), \
+             patch('src.gui.threading.Thread') as thread:
+            app._request_app_update(pre)
+        askyesno.assert_called_once()
+        self.assertEqual(askyesno.call_args.kwargs.get('icon'), 'warning')
+        self.assertEqual(askyesno.call_args.kwargs.get('default'), 'no')
+        thread.assert_not_called()
+        self.assertFalse(app.update_in_progress)
+
+        # Confirming both steps proceeds with the prerelease download.
+        askyesno.reset_mock()
+        askyesno.return_value = True
+        app.root = tk.Tk(); app.root.withdraw()
+        self.addCleanup(app.root.destroy)
+        with patch('src.gui.sys.frozen', True, create=True), \
+             patch('src.gui.release_assets'), \
+             patch('src.gui.resolve_updater_executable'), \
+             patch('src.gui.threading.Thread') as thread:
+            app._request_app_update(pre)
+        askyesno.assert_called_once()
+        self.assertIs(app._active_update_release, pre)
+        self.assertTrue(app.update_in_progress)
+        thread.assert_called_once()
+
     def test_worker_ack_is_required_before_closing_app(self):
         import tempfile
         from pathlib import Path

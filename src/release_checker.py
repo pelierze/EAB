@@ -1,10 +1,10 @@
 """
-Check whether a newer GitHub release is available.
+Check whether a newer GitHub release or prerelease is available.
 """
 import json
 import logging
-import urllib.request
 import re
+import urllib.request
 from dataclasses import dataclass
 from typing import Optional
 
@@ -14,9 +14,14 @@ from .version import APP_VERSION
 logger = logging.getLogger(__name__)
 
 DEFAULT_RELEASE_API_URL = f"https://api.github.com/repos/{RELEASE_REPOSITORY}/releases/latest"
+DEFAULT_RELEASES_LIST_API_URL = f"https://api.github.com/repos/{RELEASE_REPOSITORY}/releases?per_page=20"
 DEFAULT_RELEASES_PAGE_URL = f"https://github.com/{RELEASE_REPOSITORY}/releases/latest"
 RELEASE_API_URLS = tuple(f"https://api.github.com/repos/{repo}/releases/latest"
                         for repo in SUPPORTED_RELEASE_REPOSITORIES)
+
+STABLE_VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
+PRERELEASE_VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+-(alpha|beta|rc)[.-]?(\d+)$")
+PRERELEASE_STAGE_RANKS = {"alpha": 1, "beta": 2, "rc": 3}
 
 
 def parse_version(version: str) -> tuple[int, ...]:
@@ -32,6 +37,33 @@ def parse_version(version: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
+def version_sort_key(version: str) -> tuple[int, int, int, int, int, int]:
+    """Return a SemVer-compatible tuple ordering prereleases below stable releases."""
+    cleaned = str(version).strip()
+    base_text = cleaned.split("-", 1)[0]
+    base_parts = list(parse_version(base_text))
+    while len(base_parts) < 3:
+        base_parts.append(0)
+    major, minor, patch = base_parts[0], base_parts[1], base_parts[2]
+
+    if STABLE_VERSION_RE.fullmatch(cleaned):
+        return (major, minor, patch, 1, 0, 0)
+
+    match = PRERELEASE_VERSION_RE.fullmatch(cleaned)
+    if match:
+        stage_rank = PRERELEASE_STAGE_RANKS[match.group(1)]
+        pre_num = int(match.group(2))
+        return (major, minor, patch, 0, stage_rank, pre_num)
+
+    is_stable = 0 if "-" in cleaned else 1
+    return (major, minor, patch, is_stable, 0, 0)
+
+
+def is_newer_version(candidate: str, current: str) -> bool:
+    """Return True if candidate version is strictly newer than current."""
+    return version_sort_key(candidate) > version_sort_key(current)
+
+
 @dataclass
 class ReleaseInfo:
     version: str
@@ -39,9 +71,35 @@ class ReleaseInfo:
     name: str
     body: str = ""
     assets: tuple = ()
+    prerelease: bool = False
 
 
-def _fetch_release_at(api_url: str) -> ReleaseInfo:
+def _build_release_info(
+    payload: dict,
+    fallback_page: str,
+    prerelease: Optional[bool] = None,
+) -> ReleaseInfo:
+    version = str(payload.get("tag_name") or payload.get("name") or "").strip()
+    url = str(payload.get("html_url") or fallback_page).strip()
+    name = str(payload.get("name") or version or "새 릴리즈").strip()
+    body = str(payload.get("body") or "").strip()
+
+    if not version:
+        raise ValueError("release version is missing")
+
+    assets = tuple(payload.get("assets") or ())
+    is_prerelease = bool(payload.get("prerelease", False)) if prerelease is None else bool(prerelease)
+    return ReleaseInfo(
+        version=version,
+        url=url,
+        name=name,
+        body=body,
+        assets=assets,
+        prerelease=is_prerelease,
+    )
+
+
+def _fetch_json(api_url: str, max_bytes: int = 128 * 1024):
     request = urllib.request.Request(
         api_url,
         headers={
@@ -52,22 +110,15 @@ def _fetch_release_at(api_url: str) -> ReleaseInfo:
     with urllib.request.urlopen(request, timeout=5) as response:
         if response.status != 200:
             raise RuntimeError(f"unexpected status: {response.status}")
-        payload = json.loads(response.read(128 * 1024).decode("utf-8"))
+        return json.loads(response.read(max_bytes).decode("utf-8"))
 
+
+def _fetch_release_at(api_url: str) -> ReleaseInfo:
+    payload = _fetch_json(api_url, max_bytes=128 * 1024)
     if not isinstance(payload, dict):
         raise ValueError("release response must be an object")
-
-    version = str(payload.get("tag_name") or payload.get("name") or "").strip()
     fallback_page = api_url.replace("https://api.github.com/repos/", "https://github.com/")
-    url = str(payload.get("html_url") or fallback_page).strip()
-    name = str(payload.get("name") or version or "새 릴리즈").strip()
-    body = str(payload.get("body") or "").strip()
-
-    if not version:
-        raise ValueError("release version is missing")
-
-    assets = tuple(payload.get("assets") or ())
-    return ReleaseInfo(version=version, url=url, name=name, body=body, assets=assets)
+    return _build_release_info(payload, fallback_page)
 
 
 def fetch_latest_release(api_url: str = DEFAULT_RELEASE_API_URL) -> ReleaseInfo:
@@ -75,9 +126,30 @@ def fetch_latest_release(api_url: str = DEFAULT_RELEASE_API_URL) -> ReleaseInfo:
     if api_url not in RELEASE_API_URLS:
         return _fetch_release_at(api_url)
     release = _fetch_release_at(api_url)
-    if not re.fullmatch(r'v?\d+\.\d+\.\d+', release.version):
-        raise ValueError('release is not a stable version')
+    if not STABLE_VERSION_RE.fullmatch(release.version):
+        raise ValueError("release is not a stable version")
     return release
+
+
+def fetch_latest_prerelease(api_url: str = DEFAULT_RELEASES_LIST_API_URL) -> Optional[ReleaseInfo]:
+    """Fetch the newest non-draft GitHub prerelease matching supported prerelease tags."""
+    payload = _fetch_json(api_url, max_bytes=512 * 1024)
+    if not isinstance(payload, list):
+        raise ValueError("releases list response must be an array")
+
+    fallback_page = f"https://github.com/{RELEASE_REPOSITORY}/releases"
+    candidates: list[ReleaseInfo] = []
+    for item in payload:
+        if not isinstance(item, dict) or item.get("draft") or not item.get("prerelease"):
+            continue
+        tag = str(item.get("tag_name") or item.get("name") or "").strip()
+        if not (PRERELEASE_VERSION_RE.fullmatch(tag) or STABLE_VERSION_RE.fullmatch(tag)):
+            continue
+        candidates.append(_build_release_info(item, fallback_page, prerelease=True))
+
+    if not candidates:
+        return None
+    return max(candidates, key=lambda rel: version_sort_key(rel.version))
 
 
 def get_available_update(
@@ -90,6 +162,39 @@ def get_available_update(
         logger.info("릴리즈 업데이트 확인을 건너뜁니다: %s", exc)
         return None
 
-    if parse_version(release.version) > parse_version(current_version):
+    if is_newer_version(release.version, current_version):
         return release
     return None
+
+
+def get_available_prerelease(
+    current_version: str = APP_VERSION,
+    stable_release: Optional[ReleaseInfo] = None,
+    api_url: str = DEFAULT_RELEASES_LIST_API_URL,
+) -> Optional[ReleaseInfo]:
+    try:
+        prerelease = fetch_latest_prerelease(api_url)
+    except Exception as exc:
+        logger.info("프리릴리즈 업데이트 확인을 건너뜁니다: %s", exc)
+        return None
+
+    if prerelease is None or not is_newer_version(prerelease.version, current_version):
+        return None
+    if stable_release is not None and not is_newer_version(prerelease.version, stable_release.version):
+        return None
+    return prerelease
+
+
+def get_available_updates(
+    current_version: str = APP_VERSION,
+    release_api_url: str = DEFAULT_RELEASE_API_URL,
+    prerelease_api_url: str = DEFAULT_RELEASES_LIST_API_URL,
+) -> tuple[Optional[ReleaseInfo], Optional[ReleaseInfo]]:
+    """Return (latest_stable_update, latest_prerelease_update)."""
+    stable = get_available_update(current_version=current_version, api_url=release_api_url)
+    prerelease = get_available_prerelease(
+        current_version=current_version,
+        stable_release=stable,
+        api_url=prerelease_api_url,
+    )
+    return stable, prerelease

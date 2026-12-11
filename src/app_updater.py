@@ -26,7 +26,9 @@ MAX_EXPANDED = 2 * 1024**3
 
 
 def release_assets(release):
-    if not re.fullmatch(r'v?\d+\.\d+\.\d+', release.version):
+    is_prerelease = bool(getattr(release, 'prerelease', False))
+    version_pattern = r'v?\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)[.-]?\d+)?' if is_prerelease else r'v?\d+\.\d+\.\d+'
+    if not re.fullmatch(version_pattern, release.version):
         raise ValueError(i18n.tr('자동 업데이트는 정식 버전만 지원합니다.'))
     version = release.version.lstrip('v')
     # Prefer the EAB pair while both are published. Never mix checksums

@@ -78,10 +78,20 @@ class TestGuiI18n(unittest.TestCase):
         session.penguin_tab = "tab_penguin"
         session.chaos_tab = "tab_chaos"
         session.event_tab = "tab_event"
-        # Only event automation remains unavailable in English.
         session.mode_notebook.select.return_value = "tab_event"
 
+        # All tabs are now supported in English as well.
         SessionView._apply_language_feature_support(session, "en")
+        session.mode_notebook.tab.assert_any_call("tab_shop", state="normal")
+        session.mode_notebook.tab.assert_any_call("tab_penguin", state="normal")
+        session.mode_notebook.tab.assert_any_call("tab_chaos", state="normal")
+        session.mode_notebook.tab.assert_any_call("tab_event", state="normal")
+        session.mode_notebook.select.assert_called_once_with()
+
+        # When a feature is marked unsupported for a language, its tab is disabled and fallback selects the first enabled tab.
+        session.mode_notebook.reset_mock()
+        with patch.dict(i18n.FEATURE_SUPPORT["en"], {"event": False}):
+            SessionView._apply_language_feature_support(session, "en")
 
         session.mode_notebook.tab.assert_any_call("tab_shop", state="normal")
         session.mode_notebook.tab.assert_any_call("tab_penguin", state="normal")

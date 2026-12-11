@@ -1,0 +1,14 @@
+{
+  "event_id": "minigame",
+  "enabled": true,
+  "auto_fever": true,
+  "bag_check_interval_sec": 300.0,
+  "poll_interval_sec": 2.0,
+  "fever_rest_backoff_sec": 20.0,
+  "fever_verify_timeout_sec": 3.0,
+  "bag_transition_timeout_sec": 5.0,
+  "mission_tap_count": 5,
+  "mission_tap_interval_sec": 0.5,
+  "max_consecutive_unknown": 5,
+  "end_time": null
+}
