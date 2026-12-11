@@ -1,0 +1,10 @@
+{
+  "event_id": "minigame",
+  "enabled": false,
+  "bag_check_interval_sec": 300.0,
+  "poll_interval_sec": 2.0,
+  "fever_rest_backoff_sec": 20.0,
+  "fever_verify_timeout_sec": 3.0,
+  "max_consecutive_unknown": 5,
+  "end_time": null
+}
