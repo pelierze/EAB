@@ -28,6 +28,7 @@ class ReleaseAssetsTests(unittest.TestCase):
             'images/event/minigame/templates/buttons/coin_icon.png',
             'images/event/minigame/templates/buttons/sell_all_button.png',
             'images/event/minigame/templates/states/storage_modal_corner.png',
+            'images/event/minigame/templates/states/upgrade_drawer_corner.png',
         ):
             self.assertIn(path, images)
         self.assertFalse(any(name.startswith('images/event/minigame/raw/') for name in images))

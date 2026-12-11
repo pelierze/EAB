@@ -34,10 +34,11 @@ MAIN_STATES = (
 
 
 class MinigameEventBot:
-    """Runs periodic bag checks and rest-safe fever activation for the minigame event."""
+    """Runs periodic bag checks, rest-safe fever activation, and auto-upgrades."""
 
     PAUSE_SLEEP_SLICE_SEC = 0.25
     TRANSITION_POLL_SLICE_SEC = 0.4
+    UPGRADE_SETTLE_DELAY_SEC = 1.0
 
     def __init__(
         self,
@@ -162,6 +163,16 @@ class MinigameEventBot:
                     self._handle_check_bag(observation)
                     continue
 
+                if decision.action == MinigameAction.OPEN_UPGRADE:
+                    self._last_rest_skip_logged = False
+                    self._handle_open_upgrade(observation)
+                    continue
+
+                if decision.action == MinigameAction.PERFORM_UPGRADE:
+                    self._last_rest_skip_logged = False
+                    self._handle_perform_upgrade(observation)
+                    continue
+
                 if decision.action == MinigameAction.ACTIVATE_FEVER:
                     self._last_rest_skip_logged = False
                     self.stats.fever_attempts += 1
@@ -273,12 +284,12 @@ class MinigameEventBot:
         if next_obs is not None and next_obs.screen_state in MAIN_STATES:
             self.stats.bag_clears += 1
             self.policy.mark_bag_checked(self.clock())
+            self.policy.clear_upgrade_backoff()
             self._pending_observation = next_obs
             self._mission_claim_pending = True
             logger.info("보관함 일괄 판매 완료 후 메인 화면으로 복귀했습니다.")
             return
 
-        # If storage stayed open (e.g. empty bag or missed tap), close cleanly and reset timer.
         if next_obs is None or next_obs.screen_state == MinigameScreenState.BAG_OPEN:
             logger.info("일괄 판매 후 보관함 창이 남아 있어 닫기 영역을 누릅니다.")
             self.executor.close_bag()
@@ -288,6 +299,90 @@ class MinigameEventBot:
         elif next_obs is not None:
             self._pending_observation = next_obs
         self.policy.mark_bag_checked(self.clock())
+
+    def _handle_open_upgrade(self, observation: MinigameObservation) -> None:
+        logger.info("업그레이드 가능 화살표가 감지되어 업그레이드 창을 엽니다.")
+        self.executor.open_upgrade(observation)
+        next_obs = self._wait_for_states(
+            (MinigameScreenState.UPGRADE_OPEN, MinigameScreenState.CONFIRM_POPUP, MinigameScreenState.REWARD_POPUP),
+            self.config.bag_transition_timeout_sec,
+        )
+        if next_obs is not None:
+            self._pending_observation = next_obs
+            if next_obs.screen_state not in (
+                MinigameScreenState.UPGRADE_OPEN,
+                MinigameScreenState.CONFIRM_POPUP,
+                MinigameScreenState.REWARD_POPUP,
+            ):
+                self._interruptible_sleep(self.TRANSITION_POLL_SLICE_SEC)
+
+    def _close_upgrade_and_backoff(self) -> None:
+        self.executor.close_upgrade()
+        next_obs = self._wait_for_states(MAIN_STATES, self.config.bag_transition_timeout_sec)
+        if next_obs is not None:
+            self._pending_observation = next_obs
+        self.policy.mark_upgrade_unavailable(self.clock())
+
+    def _handle_perform_upgrade(self, observation: MinigameObservation) -> None:
+        current_obs = observation
+        for _ in range(self.config.max_upgrades_per_visit):
+            if self.user_action == "stop" or self.paused:
+                return
+            if current_obs.details.get("first_upgrade_red_cost", False):
+                logger.info("업그레이드 비용 부족(빨간색 표시)으로 업그레이드 창을 닫습니다.")
+                self._close_upgrade_and_backoff()
+                return
+
+            before_card = self.observer.extract_first_upgrade_card(getattr(self.observer, "last_screen", None))
+            self.executor.tap_first_upgrade(current_obs)
+
+            deadline = self.clock() + self.config.upgrade_effect_timeout_sec
+            saw_transition = False
+            upgraded = False
+
+            while True:
+                if self.user_action == "stop" or self.paused:
+                    return
+                latest = self.observer.observe()
+                if latest.screen_state in (MinigameScreenState.REWARD_POPUP, MinigameScreenState.CONFIRM_POPUP):
+                    self._pending_observation = latest
+                    return
+                if latest.screen_state != MinigameScreenState.UPGRADE_OPEN:
+                    saw_transition = True
+                else:
+                    after_card = self.observer.extract_first_upgrade_card(getattr(self.observer, "last_screen", None))
+                    changed = bool(self.observer.card_changed(before_card, after_card))
+                    if saw_transition or changed:
+                        self._interruptible_sleep(self.UPGRADE_SETTLE_DELAY_SEC)
+                        if self.user_action == "stop" or self.paused:
+                            return
+                        latest = self.observer.observe()
+                        if latest.screen_state in (
+                            MinigameScreenState.REWARD_POPUP,
+                            MinigameScreenState.CONFIRM_POPUP,
+                        ):
+                            self._pending_observation = latest
+                            return
+                        self.stats.upgrades_completed += 1
+                        logger.info("업그레이드 1회를 완료했습니다. (누적 %d회)", self.stats.upgrades_completed)
+                        if latest.screen_state != MinigameScreenState.UPGRADE_OPEN:
+                            self._pending_observation = latest
+                            return
+                        current_obs = latest
+                        upgraded = True
+                        break
+
+                now = self.clock()
+                if now >= deadline:
+                    logger.info("업그레이드 반응이 없어(비용 부족) 업그레이드 창을 닫습니다.")
+                    self._close_upgrade_and_backoff()
+                    return
+                self._interruptible_sleep(min(self.TRANSITION_POLL_SLICE_SEC, max(0.0, deadline - now)))
+
+            if not upgraded:
+                return
+
+        self._close_upgrade_and_backoff()
 
     def _should_claim_mission_now(self, observation: MinigameObservation, now: float) -> bool:
         if not self._mission_claim_pending or self.config.mission_tap_count <= 0:

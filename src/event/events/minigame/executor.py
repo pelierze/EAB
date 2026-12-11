@@ -62,6 +62,27 @@ class MinigameExecutor:
             raise EventInputError("보관함 닫기 좌표가 설정되지 않았습니다.")
         self.tap_point(point)
 
+    def open_upgrade(self, observation: MinigameObservation) -> None:
+        """Open the upgrade drawer by tapping the left anvil icon."""
+        point = observation.upgrade_button_pos or self._layout_point("upgrade_icon")
+        if point is None:
+            raise EventInputError("업그레이드 아이콘 좌표가 설정되지 않았습니다.")
+        self.tap_point(point)
+
+    def tap_first_upgrade(self, observation: Optional[MinigameObservation] = None) -> None:
+        """Tap the leftmost upgrade card button inside the open upgrade drawer."""
+        point = (observation.confirm_button_pos if observation else None) or self._layout_point("upgrade_first_button")
+        if point is None:
+            raise EventInputError("첫 번째 업그레이드 버튼 좌표가 설정되지 않았습니다.")
+        self.tap_point(point)
+
+    def close_upgrade(self) -> None:
+        """Close the upgrade drawer by tapping the empty backdrop above it."""
+        point = self._layout_point("upgrade_close")
+        if point is None:
+            raise EventInputError("업그레이드 닫기 좌표가 설정되지 않았습니다.")
+        self.tap_point(point)
+
     def tap_mission(self) -> None:
         """Tap the top-right mission box once without extra post-tap delay."""
         point = self._layout_point("mission_box")

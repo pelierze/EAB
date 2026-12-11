@@ -109,6 +109,43 @@ class MinigameObserver:
         mask = (hsv[:, :, 0] <= 30) & (hsv[:, :, 1] >= 140) & (hsv[:, :, 2] >= 180)
         return int(mask.sum())
 
+    @staticmethod
+    def _count_upgrade_arrow_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = ((hsv[:, :, 0] <= 25) | (hsv[:, :, 0] >= 170)) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 160)
+        return int(mask.sum())
+
+    @staticmethod
+    def _count_cost_yellow_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = (hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 38) & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 150)
+        return int(mask.sum())
+
+    @staticmethod
+    def _count_cost_red_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 168)) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 120)
+        return int(mask.sum())
+
+    def extract_first_upgrade_card(self, frame: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        """Crop the leftmost upgrade card ROI in 1280x720 logical coordinates."""
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            return None
+        cfg = self.layout.get("color_regions", {}).get("upgrade_first_card")
+        if not cfg:
+            return None
+        norm = self._normalize_frame(frame)
+        return self._crop(norm, cfg["roi"]).copy()
+
+    def card_changed(self, before: Optional[np.ndarray], after: Optional[np.ndarray]) -> bool:
+        """Return True if the leftmost upgrade card visually changed after tapping."""
+        if before is None or after is None or before.shape != after.shape:
+            return False
+        cfg = self.layout.get("color_regions", {}).get("upgrade_first_card", {})
+        min_diff = float(cfg.get("min_change_diff", 8.0))
+        mean_diff = float(np.abs(before.astype(np.float32) - after.astype(np.float32)).mean())
+        return mean_diff >= min_diff
+
     def _point(self, key: str) -> Tuple[int, int]:
         coords = self.layout.get("points", {}).get(key)
         if not coords or len(coords) != 2:
@@ -146,15 +183,25 @@ class MinigameObserver:
         chest_score, _ = self._match_marker(norm, "bag_chest")
         coin_score, _ = self._match_marker(norm, "coin_icon")
         corner_score, _ = self._match_marker(norm, "storage_modal_corner")
+        upgrade_corner_score = (
+            self._match_marker(norm, "upgrade_drawer_corner")[0]
+            if "upgrade_drawer_corner" in markers
+            else 0.0
+        )
 
         chest_ok = chest_score >= float(markers["bag_chest"].get("threshold", 0.85))
         coin_ok = coin_score >= float(markers["coin_icon"].get("threshold", 0.85))
         corner_ok = corner_score >= float(markers["storage_modal_corner"].get("threshold", 0.85))
+        upgrade_corner_ok = (
+            "upgrade_drawer_corner" in markers
+            and upgrade_corner_score >= float(markers["upgrade_drawer_corner"].get("threshold", 0.85))
+        )
 
         details: Dict[str, Any] = {
             "bag_chest_score": round(chest_score, 4),
             "coin_icon_score": round(coin_score, 4),
             "storage_modal_corner_score": round(corner_score, 4),
+            "upgrade_drawer_corner_score": round(upgrade_corner_score, 4),
         }
 
         if corner_ok:
@@ -169,11 +216,29 @@ class MinigameObserver:
                     details=details,
                 )
 
+        if upgrade_corner_ok and not (chest_ok and coin_ok):
+            cost_cfg = color_regions.get("upgrade_first_cost")
+            if cost_cfg:
+                cost_roi = self._crop(norm, cost_cfg["roi"])
+                red_px = self._count_cost_red_pixels(cost_roi)
+                yellow_px = self._count_cost_yellow_pixels(cost_roi)
+                min_red = int(cost_cfg.get("min_red_pixels", 35))
+                details["upgrade_cost_red_px"] = red_px
+                details["upgrade_cost_yellow_px"] = yellow_px
+                details["first_upgrade_red_cost"] = (red_px >= min_red) and (red_px >= yellow_px)
+            return MinigameObservation(
+                screen_state=MinigameScreenState.UPGRADE_OPEN,
+                confirm_button_pos=self._point("upgrade_first_button"),
+                timestamp=timestamp,
+                details=details,
+            )
+
         if chest_ok and coin_ok:
             bag_full_cfg = color_regions["bag_full_badge"]
             stamina_cfg = color_regions["stamina_working"]
             fever_cfg = color_regions["fever_ready_flame"]
             fever_active_cfg = color_regions.get("fever_active_border")
+            upgrade_arrow_cfg = color_regions.get("upgrade_available_arrow")
 
             red_px = self._count_red_pixels(self._crop(norm, bag_full_cfg["roi"]))
             cyan_px = self._count_cyan_pixels(self._crop(norm, stamina_cfg["roi"]))
@@ -183,11 +248,17 @@ class MinigameObserver:
                 if fever_active_cfg
                 else 0
             )
+            upgrade_arrow_px = (
+                self._count_upgrade_arrow_pixels(self._crop(norm, upgrade_arrow_cfg["roi"]))
+                if upgrade_arrow_cfg
+                else 0
+            )
 
             bag_full = red_px >= int(bag_full_cfg["min_pixels"])
             is_working = cyan_px >= int(stamina_cfg["min_pixels"])
             fever_active = bool(fever_active_cfg) and fever_active_px >= int(fever_active_cfg["min_pixels"])
             fever_ready = (not fever_active) and (fire_px >= int(fever_cfg["min_pixels"]))
+            upgrade_available = bool(upgrade_arrow_cfg) and upgrade_arrow_px >= int(upgrade_arrow_cfg["min_pixels"])
 
             details.update(
                 {
@@ -195,6 +266,7 @@ class MinigameObserver:
                     "stamina_cyan_px": cyan_px,
                     "fever_fire_px": fire_px,
                     "fever_active_border_px": fever_active_px,
+                    "upgrade_arrow_px": upgrade_arrow_px,
                 }
             )
 
@@ -212,8 +284,10 @@ class MinigameObserver:
                 fever_ready=fever_ready,
                 is_resting=(screen_state == MinigameScreenState.MAIN_RESTING),
                 bag_full_indicator=bag_full,
+                upgrade_available=upgrade_available,
                 fever_button_pos=self._point("fever_button"),
                 bag_button_pos=self._point("bag_area"),
+                upgrade_button_pos=self._point("upgrade_icon") if upgrade_available else None,
                 timestamp=timestamp,
                 details=details,
             )

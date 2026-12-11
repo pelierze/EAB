@@ -22,6 +22,11 @@
       "file": "images/event/minigame/templates/states/storage_modal_corner.png",
       "roi": [225, 62, 50, 50],
       "threshold": 0.85
+    },
+    "upgrade_drawer_corner": {
+      "file": "images/event/minigame/templates/states/upgrade_drawer_corner.png",
+      "roi": [12, 248, 60, 60],
+      "threshold": 0.85
     }
   },
   "color_regions": {
@@ -40,6 +45,18 @@
     "fever_active_border": {
       "roi": [200, 700, 500, 20],
       "min_pixels": 1000
+    },
+    "upgrade_available_arrow": {
+      "roi": [76, 408, 36, 46],
+      "min_pixels": 120
+    },
+    "upgrade_first_cost": {
+      "roi": [111, 616, 97, 26],
+      "min_red_pixels": 35
+    },
+    "upgrade_first_card": {
+      "roi": [46, 360, 206, 300],
+      "min_change_diff": 8.0
     }
   },
   "popup_regions": {
@@ -57,6 +74,9 @@
     "fever_button": [1031, 650],
     "sell_all_button": [640, 626],
     "modal_close": [640, 692],
-    "mission_box": [1116, 131]
+    "mission_box": [1116, 131],
+    "upgrade_icon": [66, 456],
+    "upgrade_first_button": [148, 628],
+    "upgrade_close": [320, 180]
   }
 }

@@ -833,6 +833,7 @@ class SessionView:
             self.event_bag_clear_label,
             self.event_fever_label,
             self.event_rest_skip_label,
+            self.event_upgrade_label,
             self.event_next_bag_label,
         ]
         for widget in stat_value_widgets:
@@ -1016,6 +1017,8 @@ class SessionView:
             self.event_interval_unit_label.config(text=i18n.tr("분"))
         if hasattr(self, "event_auto_fever_checkbox"):
             self.event_auto_fever_checkbox.config(text=i18n.tr("피버 버튼 자동 사용 (휴식 중 자동 대기)"))
+        if hasattr(self, "event_auto_upgrade_checkbox"):
+            self.event_auto_upgrade_checkbox.config(text=i18n.tr("자동 업그레이드 (가능 시 왼쪽부터 진행)"))
         if hasattr(self, "event_guide_label"):
             self.event_guide_label.config(text=i18n.tr("가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다."))
         if hasattr(self, "event_start_btn"):
@@ -1034,6 +1037,8 @@ class SessionView:
             self.event_fever_title_label.config(text=i18n.tr("피버 발동:"))
         if hasattr(self, "event_rest_skip_title_label"):
             self.event_rest_skip_title_label.config(text=i18n.tr("휴식 대기:"))
+        if hasattr(self, "event_upgrade_title_label"):
+            self.event_upgrade_title_label.config(text=i18n.tr("업그레이드:"))
         if hasattr(self, "event_next_bag_title_label"):
             self.event_next_bag_title_label.config(text=i18n.tr("다음 가방 확인:"))
 
@@ -1368,12 +1373,20 @@ class SessionView:
         )
         self.event_auto_fever_checkbox.grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
 
+        self.event_auto_upgrade_var = tk.BooleanVar(value=True)
+        self.event_auto_upgrade_checkbox = ttk.Checkbutton(
+            self.event_settings_frame,
+            text="자동 업그레이드 (가능 시 왼쪽부터 진행)",
+            variable=self.event_auto_upgrade_var,
+        )
+        self.event_auto_upgrade_checkbox.grid(row=2, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
+
         self.event_guide_label = ttk.Label(
             self.event_settings_frame,
             text="가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 판매 후 자동으로 진행됩니다.",
             wraplength=540,
         )
-        self.event_guide_label.grid(row=2, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
+        self.event_guide_label.grid(row=3, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
 
         event_control_frame = ttk.Frame(self.event_tab, style="CardInner.TFrame", padding=10)
         event_control_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -1420,10 +1433,15 @@ class SessionView:
         self.event_rest_skip_label = ttk.Label(stats_grid, text="0", font=("맑은 고딕", 10, "bold"))
         self.event_rest_skip_label.grid(row=1, column=1, sticky=tk.W, padx=5, pady=2)
 
+        self.event_upgrade_title_label = ttk.Label(stats_grid, text="업그레이드:")
+        self.event_upgrade_title_label.grid(row=1, column=2, sticky=tk.W, padx=5, pady=2)
+        self.event_upgrade_label = ttk.Label(stats_grid, text="0", font=("맑은 고딕", 10, "bold"))
+        self.event_upgrade_label.grid(row=1, column=3, sticky=tk.W, padx=5, pady=2)
+
         self.event_next_bag_title_label = ttk.Label(stats_grid, text="다음 가방 확인:")
-        self.event_next_bag_title_label.grid(row=1, column=2, sticky=tk.W, padx=5, pady=2)
+        self.event_next_bag_title_label.grid(row=1, column=4, sticky=tk.W, padx=5, pady=2)
         self.event_next_bag_label = ttk.Label(stats_grid, text="-", font=("맑은 고딕", 10, "bold"))
-        self.event_next_bag_label.grid(row=1, column=3, columnspan=3, sticky=tk.W, padx=5, pady=2)
+        self.event_next_bag_label.grid(row=1, column=5, sticky=tk.W, padx=5, pady=2)
 
 
     def refresh_macro_combo(self):
@@ -2064,11 +2082,15 @@ class SessionView:
                 event_id=base_cfg.event_id,
                 enabled=base_cfg.enabled,
                 auto_fever=bool(self.event_auto_fever_var.get()),
+                auto_upgrade=bool(self.event_auto_upgrade_var.get()),
                 bag_check_interval_sec=interval_minutes * 60.0,
                 poll_interval_sec=base_cfg.poll_interval_sec,
                 fever_rest_backoff_sec=base_cfg.fever_rest_backoff_sec,
                 fever_verify_timeout_sec=base_cfg.fever_verify_timeout_sec,
                 bag_transition_timeout_sec=base_cfg.bag_transition_timeout_sec,
+                upgrade_backoff_sec=base_cfg.upgrade_backoff_sec,
+                upgrade_effect_timeout_sec=base_cfg.upgrade_effect_timeout_sec,
+                max_upgrades_per_visit=base_cfg.max_upgrades_per_visit,
                 mission_tap_count=base_cfg.mission_tap_count,
                 mission_tap_interval_sec=base_cfg.mission_tap_interval_sec,
                 max_consecutive_unknown=base_cfg.max_consecutive_unknown,
@@ -2091,6 +2113,7 @@ class SessionView:
                 "bag_clears": 0,
                 "fever_activations": 0,
                 "fever_rest_skips": 0,
+                "upgrades_completed": 0,
                 "next_bag_check_sec": int(round(config.bag_check_interval_sec)),
             })
             self.bot_thread = threading.Thread(target=self._run_event_bot, daemon=True)
@@ -2557,6 +2580,7 @@ class SessionView:
         self.penguin_cycle_entry.config(state=state)
         self.event_bag_interval_entry.config(state=state)
         self.event_auto_fever_checkbox.config(state=state)
+        self.event_auto_upgrade_checkbox.config(state=state)
         if running:
             self.buy_count_entry.config(state=tk.DISABLED)
         else:
@@ -2606,6 +2630,7 @@ class SessionView:
         self.event_bag_clear_label.config(text=str(stats.get("bag_clears", 0)))
         self.event_fever_label.config(text=str(stats.get("fever_activations", 0)))
         self.event_rest_skip_label.config(text=str(stats.get("fever_rest_skips", 0)))
+        self.event_upgrade_label.config(text=str(stats.get("upgrades_completed", 0)))
         next_sec = stats.get("next_bag_check_sec")
         if next_sec is None or not self.is_running:
             self.event_next_bag_label.config(text="-")
@@ -2700,6 +2725,7 @@ class SessionView:
             f"- 일괄 판매: {stats.get('bag_clears', 0)}회\n"
             f"- 피버 발동: {stats.get('fever_activations', 0)}회\n"
             f"- 휴식 대기: {stats.get('fever_rest_skips', 0)}회\n"
+            f"- 업그레이드: {stats.get('upgrades_completed', 0)}회\n"
             f"- 미션 수령: {stats.get('mission_claims', 0)}회\n"
             f"- 소요 시간: {elapsed}\n"
             f"{'=' * 42}"

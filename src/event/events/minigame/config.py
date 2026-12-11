@@ -19,11 +19,15 @@ class MinigameEventConfig:
     event_id: str = "minigame"
     enabled: bool = True
     auto_fever: bool = True
+    auto_upgrade: bool = True
     bag_check_interval_sec: float = 300.0
     poll_interval_sec: float = 2.0
     fever_rest_backoff_sec: float = 20.0
     fever_verify_timeout_sec: float = 3.0
     bag_transition_timeout_sec: float = 5.0
+    upgrade_backoff_sec: float = 30.0
+    upgrade_effect_timeout_sec: float = 3.5
+    max_upgrades_per_visit: int = 30
     mission_tap_count: int = 5
     mission_tap_interval_sec: float = 0.5
     max_consecutive_unknown: int = 5
@@ -42,6 +46,12 @@ class MinigameEventConfig:
             raise ValueError("fever_verify_timeout_sec must be positive")
         if self.bag_transition_timeout_sec <= 0:
             raise ValueError("bag_transition_timeout_sec must be positive")
+        if self.upgrade_backoff_sec < 0:
+            raise ValueError("upgrade_backoff_sec must be non-negative")
+        if self.upgrade_effect_timeout_sec <= 0:
+            raise ValueError("upgrade_effect_timeout_sec must be positive")
+        if self.max_upgrades_per_visit < 1:
+            raise ValueError("max_upgrades_per_visit must be at least 1")
         if self.mission_tap_count < 0:
             raise ValueError("mission_tap_count must be non-negative")
         if self.mission_tap_interval_sec <= 0:
@@ -60,11 +70,15 @@ def load_event_config(path: Optional[Path] = None) -> MinigameEventConfig:
         event_id=str(raw.get("event_id", "minigame")),
         enabled=bool(raw.get("enabled", True)),
         auto_fever=bool(raw.get("auto_fever", True)),
+        auto_upgrade=bool(raw.get("auto_upgrade", True)),
         bag_check_interval_sec=float(raw.get("bag_check_interval_sec", 300.0)),
         poll_interval_sec=float(raw.get("poll_interval_sec", 2.0)),
         fever_rest_backoff_sec=float(raw.get("fever_rest_backoff_sec", 20.0)),
         fever_verify_timeout_sec=float(raw.get("fever_verify_timeout_sec", 3.0)),
         bag_transition_timeout_sec=float(raw.get("bag_transition_timeout_sec", 5.0)),
+        upgrade_backoff_sec=float(raw.get("upgrade_backoff_sec", 30.0)),
+        upgrade_effect_timeout_sec=float(raw.get("upgrade_effect_timeout_sec", 3.5)),
+        max_upgrades_per_visit=int(raw.get("max_upgrades_per_visit", 30)),
         mission_tap_count=int(raw.get("mission_tap_count", 5)),
         mission_tap_interval_sec=float(raw.get("mission_tap_interval_sec", 0.5)),
         max_consecutive_unknown=int(raw.get("max_consecutive_unknown", 5)),

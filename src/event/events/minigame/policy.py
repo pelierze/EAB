@@ -1,4 +1,4 @@
-"""Decision policy for minigame bag checks and fever rest safeguards."""
+"""Decision policy for minigame bag checks, fever safeguards, and auto-upgrades."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class MinigameDecision:
 
 
 class MinigamePolicy:
-    """Schedules periodic bag checks and protects fever taps against resting states."""
+    """Schedules periodic bag checks, fever activation, and upgrade checks."""
 
     def __init__(
         self,
@@ -28,6 +28,7 @@ class MinigamePolicy:
         self.config = config
         self.last_bag_check_at: Optional[float] = start_time
         self.fever_backoff_until: Optional[float] = None
+        self.upgrade_backoff_until: Optional[float] = None
 
     def is_bag_check_due(self, now: float) -> bool:
         """Return True when the periodic bag check interval has elapsed."""
@@ -60,6 +61,20 @@ class MinigamePolicy:
         """Clear any active fever retry backoff."""
         self.fever_backoff_until = None
 
+    def is_upgrade_in_backoff(self, now: float) -> bool:
+        """Return True while upgrade checks are paused due to insufficient currency."""
+        if self.upgrade_backoff_until is None:
+            return False
+        return now < self.upgrade_backoff_until
+
+    def mark_upgrade_unavailable(self, now: float) -> None:
+        """Pause upgrade attempts after encountering unaffordable upgrades."""
+        self.upgrade_backoff_until = now + self.config.upgrade_backoff_sec
+
+    def clear_upgrade_backoff(self) -> None:
+        """Clear any active upgrade retry backoff (e.g. after selling items)."""
+        self.upgrade_backoff_until = None
+
     def decide(self, observation: MinigameObservation, now: float) -> MinigameDecision:
         """Choose the next minigame action from the latest screen observation."""
         if self.last_bag_check_at is None:
@@ -72,6 +87,9 @@ class MinigamePolicy:
 
         if state == MinigameScreenState.BAG_OPEN:
             return MinigameDecision(MinigameAction.CLEAR_BAG, "bag_open")
+
+        if state == MinigameScreenState.UPGRADE_OPEN:
+            return MinigameDecision(MinigameAction.PERFORM_UPGRADE, "upgrade_open")
 
         if state == MinigameScreenState.UNKNOWN:
             return MinigameDecision(MinigameAction.WAIT, "unknown_screen")
@@ -88,5 +106,13 @@ class MinigamePolicy:
             if self.is_fever_in_backoff(now):
                 return MinigameDecision(MinigameAction.WAIT, "fever_backoff")
             return MinigameDecision(MinigameAction.ACTIVATE_FEVER, "fever_ready")
+
+        if (
+            self.config.auto_upgrade
+            and observation.upgrade_available
+            and state in (MinigameScreenState.MAIN_ACTIVE, MinigameScreenState.MAIN_RESTING)
+            and not self.is_upgrade_in_backoff(now)
+        ):
+            return MinigameDecision(MinigameAction.OPEN_UPGRADE, "upgrade_available")
 
         return MinigameDecision(MinigameAction.WAIT, "idle")

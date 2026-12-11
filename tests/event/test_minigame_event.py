@@ -171,6 +171,25 @@ class TestMinigamePolicy(unittest.TestCase):
         retried = self.policy.decide(obs, now=120.0)
         self.assertEqual(retried.action, MinigameAction.ACTIVATE_FEVER)
 
+    def test_upgrade_policy_and_backoff(self):
+        obs = MinigameObservation(
+            screen_state=MinigameScreenState.MAIN_ACTIVE,
+            upgrade_available=True,
+            upgrade_button_pos=(66, 456),
+        )
+        self.assertEqual(self.policy.decide(obs, now=10.0).action, MinigameAction.OPEN_UPGRADE)
+
+        self.policy.mark_upgrade_unavailable(now=10.0)
+        self.assertEqual(self.policy.decide(obs, now=25.0).action, MinigameAction.WAIT)
+        self.assertEqual(self.policy.decide(obs, now=40.0).action, MinigameAction.OPEN_UPGRADE)
+
+        self.policy.mark_upgrade_unavailable(now=50.0)
+        self.policy.clear_upgrade_backoff()
+        self.assertEqual(self.policy.decide(obs, now=51.0).action, MinigameAction.OPEN_UPGRADE)
+
+        disabled_policy = MinigamePolicy(MinigameEventConfig(auto_upgrade=False), start_time=0.0)
+        self.assertEqual(disabled_policy.decide(obs, now=10.0).action, MinigameAction.WAIT)
+
 
 class TestMinigameObserverLanguageIndependent(unittest.TestCase):
     @classmethod
@@ -192,6 +211,8 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
             "sellingitem_eng1": (MinigameScreenState.BAG_OPEN, False, False, False),
             "levelup_eng1": (MinigameScreenState.REWARD_POPUP, False, False, False),
             "fever_active_eng1": (MinigameScreenState.MAIN_FEVER_ACTIVE, False, False, False),
+            "upgradeenable": (MinigameScreenState.MAIN_ACTIVE, False, False, False),
+            "upgradelist": (MinigameScreenState.UPGRADE_OPEN, False, False, False),
         }
         for key, (state, fever_ready, is_resting, bag_full) in expectations.items():
             with self.subTest(key=key):
@@ -204,6 +225,30 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
                     self.assertTrue(obs.details.get("sell_button_active"))
                 if state == MinigameScreenState.REWARD_POPUP:
                     self.assertEqual(obs.confirm_button_pos, (640, 692))
+                if key == "upgradeenable":
+                    self.assertTrue(obs.upgrade_available)
+                    self.assertEqual(obs.upgrade_button_pos, (66, 456))
+                if key in ("fever", "main_eng1"):
+                    self.assertFalse(obs.upgrade_available)
+                if key == "upgradelist":
+                    self.assertFalse(obs.details.get("first_upgrade_red_cost"))
+
+    def test_upgrade_red_cost_and_card_change_detection(self):
+        frame = self.frames["upgradelist"].copy()
+        # Simulate unaffordable red cost text inside leftmost upgrade pill (111, 616, 97, 26)
+        frame[620:638, 130:195] = (30, 30, 220)
+        obs = self.observer.classify_frame(frame)
+        self.assertEqual(obs.screen_state, MinigameScreenState.UPGRADE_OPEN)
+        self.assertTrue(obs.details.get("first_upgrade_red_cost"))
+
+        before_card = self.observer.extract_first_upgrade_card(self.frames["upgradelist"])
+        same_card = self.observer.extract_first_upgrade_card(self.frames["upgradelist"].copy())
+        shifted_card = self.observer.extract_first_upgrade_card(frame)
+        self.assertFalse(self.observer.card_changed(before_card, same_card))
+        # Also test full card replacement (e.g. shifting next card into leftmost slot)
+        replaced = self.frames["upgradelist"].copy()
+        replaced[360:660, 46:252] = replaced[360:660, 252:458]
+        self.assertTrue(self.observer.card_changed(before_card, self.observer.extract_first_upgrade_card(replaced)))
 
     def test_sell_all_button_ignores_button_lettering_changes(self):
         # Blank out the center text region of "Sell All" / "일괄 판매" and verify classification holds.
@@ -575,6 +620,89 @@ class TestMinigameEventBot(unittest.TestCase):
         self.assertEqual(stats["fever_activations"], 1)
         self.assertEqual(stats["fever_rest_skips"], 1)
         self.assertEqual(stats["mission_claims"], 1)
+
+    def test_auto_upgrade_performs_upgrades_until_red_cost_then_closes(self):
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=2.0,
+            bag_transition_timeout_sec=2.0,
+            upgrade_effect_timeout_sec=2.0,
+        )
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+
+        observations = iter([
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),  # brief effect transition
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=False),
+        ])
+        observer.card_changed.return_value = True
+
+        def next_obs():
+            try:
+                return next(observations)
+            except StopIteration:
+                bot.set_user_action("stop")
+                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+
+        observer.observe.side_effect = next_obs
+        stats = bot.run()
+
+        executor.open_upgrade.assert_called_once()
+        executor.tap_first_upgrade.assert_called_once()
+        executor.close_upgrade.assert_called_once()
+        self.assertEqual(stats["upgrades_completed"], 1)
+        self.assertEqual(stats["status"], "stopped")
+
+    def test_auto_upgrade_closes_when_card_unchanged_after_tap(self):
+        clock = FakeClock(0.0)
+        device = MagicMock()
+        observer = MagicMock()
+        executor = MagicMock()
+        config = MinigameEventConfig(
+            poll_interval_sec=2.0,
+            bag_transition_timeout_sec=2.0,
+            upgrade_effect_timeout_sec=1.0,
+        )
+        bot = MinigameEventBot(
+            device=device,
+            config=config,
+            observer=observer,
+            executor=executor,
+            clock=clock,
+            sleeper=clock.advance,
+        )
+
+        observer.card_changed.return_value = False
+        step = 0
+
+        def next_obs():
+            nonlocal step
+            step += 1
+            if step <= 5:
+                return MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False})
+            bot.set_user_action("stop")
+            return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+
+        observer.observe.side_effect = next_obs
+        stats = bot.run()
+
+        executor.tap_first_upgrade.assert_called_once()
+        executor.close_upgrade.assert_called_once()
+        self.assertEqual(stats["upgrades_completed"], 0)
+        self.assertEqual(stats["status"], "stopped")
 
     def test_consecutive_unknown_screens_stop_bot_safely(self):
         clock = FakeClock(0.0)
