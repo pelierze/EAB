@@ -17,6 +17,9 @@ class MinigameScreenState(str, Enum):
     BAG_FULL = "bag_full"
     BAG_OPEN = "bag_open"
     UPGRADE_OPEN = "upgrade_open"
+    CHALLENGE_OPEN = "challenge_open"
+    CHALLENGE_RUNNING = "challenge_running"
+    CHALLENGE_RESULT = "challenge_result"
     CONFIRM_POPUP = "confirm_popup"
     REWARD_POPUP = "reward_popup"
 
@@ -30,6 +33,8 @@ class MinigameAction(str, Enum):
     ACTIVATE_FEVER = "activate_fever"
     OPEN_UPGRADE = "open_upgrade"
     PERFORM_UPGRADE = "perform_upgrade"
+    OPEN_CHALLENGE = "open_challenge"
+    START_CHALLENGE = "start_challenge"
     CLOSE_POPUP = "close_popup"
     STOP = "stop"
 
@@ -44,9 +49,11 @@ class MinigameObservation:
     bag_full_indicator: bool = False
     upgrade_available: bool = False
     upgrade_new_badge: bool = False
+    challenge_ready: bool = False
     fever_button_pos: Optional[Tuple[int, int]] = None
     bag_button_pos: Optional[Tuple[int, int]] = None
     upgrade_button_pos: Optional[Tuple[int, int]] = None
+    challenge_button_pos: Optional[Tuple[int, int]] = None
     confirm_button_pos: Optional[Tuple[int, int]] = None
     timestamp: float = 0.0
     details: Dict[str, Any] = field(default_factory=dict)
@@ -63,6 +70,7 @@ class MinigameStats:
     fever_rest_skips: int = 0
     fever_no_effect_backoffs: int = 0
     upgrades_completed: int = 0
+    challenges_started: int = 0
     mission_claims: int = 0
     unknown_count: int = 0
     start_time: Optional[float] = None

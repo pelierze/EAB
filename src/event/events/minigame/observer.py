@@ -127,6 +127,21 @@ class MinigameObserver:
         mask = ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 168)) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 120)
         return int(mask.sum())
 
+    @staticmethod
+    def _count_challenge_green_pixels(roi_bgr: np.ndarray) -> int:
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        mask = (hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 80)
+        return int(mask.sum())
+
+    def _measure_challenge_dots(self, frame: np.ndarray, cfg: Optional[Dict[str, Any]]) -> Tuple[bool, list[int]]:
+        if not cfg:
+            return False, []
+        slots = cfg.get("slots") or []
+        min_px = int(cfg.get("min_pixels_per_dot", 50))
+        counts = [self._count_challenge_green_pixels(self._crop(frame, slot)) for slot in slots]
+        ready = len(counts) == 4 and all(c >= min_px for c in counts)
+        return ready, counts
+
     def extract_first_upgrade_card(self, frame: Optional[np.ndarray]) -> Optional[np.ndarray]:
         """Crop the leftmost upgrade card ROI in 1280x720 logical coordinates."""
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
@@ -188,6 +203,26 @@ class MinigameObserver:
             if "upgrade_drawer_corner" in markers
             else 0.0
         )
+        challenge_corner_score = (
+            self._match_marker(norm, "challenge_modal_corner")[0]
+            if "challenge_modal_corner" in markers
+            else 0.0
+        )
+        challenge_running_score = (
+            self._match_marker(norm, "challenge_running_gem")[0]
+            if "challenge_running_gem" in markers
+            else 0.0
+        )
+        challenge_result_corner_score = (
+            self._match_marker(norm, "challenge_result_corner")[0]
+            if "challenge_result_corner" in markers
+            else 0.0
+        )
+        challenge_result_watermark_score = (
+            self._match_marker(norm, "challenge_result_watermark")[0]
+            if "challenge_result_watermark" in markers
+            else 0.0
+        )
 
         chest_ok = chest_score >= float(markers["bag_chest"].get("threshold", 0.85))
         coin_ok = coin_score >= float(markers["coin_icon"].get("threshold", 0.85))
@@ -196,12 +231,33 @@ class MinigameObserver:
             "upgrade_drawer_corner" in markers
             and upgrade_corner_score >= float(markers["upgrade_drawer_corner"].get("threshold", 0.85))
         )
+        challenge_corner_ok = (
+            "challenge_modal_corner" in markers
+            and challenge_corner_score >= float(markers["challenge_modal_corner"].get("threshold", 0.85))
+        )
+        challenge_running_ok = (
+            "challenge_running_gem" in markers
+            and challenge_running_score >= float(markers["challenge_running_gem"].get("threshold", 0.85))
+        )
+        challenge_result_corner_ok = (
+            "challenge_result_corner" in markers
+            and challenge_result_corner_score >= float(markers["challenge_result_corner"].get("threshold", 0.85))
+        )
+        challenge_result_watermark_ok = (
+            "challenge_result_watermark" in markers
+            and challenge_result_watermark_score
+            >= float(markers["challenge_result_watermark"].get("threshold", 0.85))
+        )
 
         details: Dict[str, Any] = {
             "bag_chest_score": round(chest_score, 4),
             "coin_icon_score": round(coin_score, 4),
             "storage_modal_corner_score": round(corner_score, 4),
             "upgrade_drawer_corner_score": round(upgrade_corner_score, 4),
+            "challenge_modal_corner_score": round(challenge_corner_score, 4),
+            "challenge_running_gem_score": round(challenge_running_score, 4),
+            "challenge_result_corner_score": round(challenge_result_corner_score, 4),
+            "challenge_result_watermark_score": round(challenge_result_watermark_score, 4),
         }
 
         if corner_ok:
@@ -229,6 +285,42 @@ class MinigameObserver:
             return MinigameObservation(
                 screen_state=MinigameScreenState.UPGRADE_OPEN,
                 confirm_button_pos=self._point("upgrade_first_button"),
+                timestamp=timestamp,
+                details=details,
+            )
+
+        if challenge_corner_ok and not corner_ok and not upgrade_corner_ok and not (chest_ok and coin_ok):
+            popup_ready, popup_counts = self._measure_challenge_dots(
+                norm, color_regions.get("challenge_popup_dots")
+            )
+            details["challenge_popup_dots"] = popup_counts
+            details["popup_challenge_ready"] = popup_ready
+            return MinigameObservation(
+                screen_state=MinigameScreenState.CHALLENGE_OPEN,
+                challenge_ready=popup_ready,
+                confirm_button_pos=self._point("challenge_popup_button") if popup_ready else self._point("modal_close"),
+                timestamp=timestamp,
+                details=details,
+            )
+
+        if (
+            challenge_result_corner_ok
+            and challenge_result_watermark_ok
+            and not corner_ok
+            and not upgrade_corner_ok
+            and not challenge_corner_ok
+            and not (chest_ok and coin_ok)
+        ):
+            return MinigameObservation(
+                screen_state=MinigameScreenState.CHALLENGE_RESULT,
+                confirm_button_pos=self._point("challenge_result_confirm"),
+                timestamp=timestamp,
+                details=details,
+            )
+
+        if challenge_running_ok and not (chest_ok and coin_ok):
+            return MinigameObservation(
+                screen_state=MinigameScreenState.CHALLENGE_RUNNING,
                 timestamp=timestamp,
                 details=details,
             )
@@ -266,6 +358,9 @@ class MinigameObserver:
             fever_ready = (not fever_active) and (fire_px >= int(fever_cfg["min_pixels"]))
             upgrade_available = bool(upgrade_arrow_cfg) and upgrade_arrow_px >= int(upgrade_arrow_cfg["min_pixels"])
             upgrade_new_badge = bool(upgrade_new_cfg) and upgrade_new_badge_px >= int(upgrade_new_cfg["min_pixels"])
+            challenge_ready, top_counts = self._measure_challenge_dots(
+                norm, color_regions.get("challenge_top_dots")
+            )
 
             details.update(
                 {
@@ -275,6 +370,7 @@ class MinigameObserver:
                     "fever_active_border_px": fever_active_px,
                     "upgrade_arrow_px": upgrade_arrow_px,
                     "upgrade_new_badge_px": upgrade_new_badge_px,
+                    "challenge_top_dots": top_counts,
                 }
             )
 
@@ -294,9 +390,11 @@ class MinigameObserver:
                 bag_full_indicator=bag_full,
                 upgrade_available=upgrade_available,
                 upgrade_new_badge=upgrade_new_badge,
+                challenge_ready=challenge_ready,
                 fever_button_pos=self._point("fever_button"),
                 bag_button_pos=self._point("bag_area"),
                 upgrade_button_pos=self._point("upgrade_icon") if (upgrade_available or upgrade_new_badge) else None,
+                challenge_button_pos=self._point("challenge_top_button") if challenge_ready else None,
                 timestamp=timestamp,
                 details=details,
             )

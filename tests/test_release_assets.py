@@ -29,6 +29,11 @@ class ReleaseAssetsTests(unittest.TestCase):
             'images/event/minigame/templates/buttons/sell_all_button.png',
             'images/event/minigame/templates/states/storage_modal_corner.png',
             'images/event/minigame/templates/states/upgrade_drawer_corner.png',
+            'images/event/minigame/templates/states/challenge_modal_corner.png',
+            'images/event/minigame/templates/states/challenge_running_gem.png',
+            'images/event/minigame/templates/states/challenge_result_corner.png',
+            'images/event/minigame/templates/states/challenge_result_watermark.png',
+            'images/event/minigame/templates/states/challenge_modal_corner.png',
         ):
             self.assertIn(path, images)
         self.assertFalse(any(name.startswith('images/event/minigame/raw/') for name in images))

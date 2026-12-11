@@ -83,6 +83,20 @@ class MinigameExecutor:
             raise EventInputError("업그레이드 닫기 좌표가 설정되지 않았습니다.")
         self.tap_point(point)
 
+    def open_challenge(self, observation: MinigameObservation) -> None:
+        """Open the challenge popup by tapping the top center Challenge button."""
+        point = observation.challenge_button_pos or self._layout_point("challenge_top_button")
+        if point is None:
+            raise EventInputError("도전하기 버튼 좌표가 설정되지 않았습니다.")
+        self.tap_point(point)
+
+    def start_challenge(self, observation: Optional[MinigameObservation] = None) -> None:
+        """Tap the bottom Challenge button inside the open Challenge popup."""
+        point = (observation.confirm_button_pos if observation else None) or self._layout_point("challenge_popup_button")
+        if point is None:
+            raise EventInputError("도전하기 팝업 버튼 좌표가 설정되지 않았습니다.")
+        self.tap_point(point)
+
     def tap_mission(self) -> None:
         """Tap the top-right mission box once without extra post-tap delay."""
         point = self._layout_point("mission_box")

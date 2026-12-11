@@ -27,6 +27,26 @@
       "file": "images/event/minigame/templates/states/upgrade_drawer_corner.png",
       "roi": [12, 248, 60, 60],
       "threshold": 0.85
+    },
+    "challenge_modal_corner": {
+      "file": "images/event/minigame/templates/states/challenge_modal_corner.png",
+      "roi": [220, 80, 60, 60],
+      "threshold": 0.85
+    },
+    "challenge_running_gem": {
+      "file": "images/event/minigame/templates/states/challenge_running_gem.png",
+      "roi": [556, 42, 168, 122],
+      "threshold": 0.85
+    },
+    "challenge_result_corner": {
+      "file": "images/event/minigame/templates/states/challenge_result_corner.png",
+      "roi": [220, 188, 60, 60],
+      "threshold": 0.85
+    },
+    "challenge_result_watermark": {
+      "file": "images/event/minigame/templates/states/challenge_result_watermark.png",
+      "roi": [921, 391, 123, 123],
+      "threshold": 0.85
     }
   },
   "color_regions": {
@@ -61,6 +81,24 @@
     "upgrade_first_card": {
       "roi": [46, 360, 206, 300],
       "min_change_diff": 8.0
+    },
+    "challenge_top_dots": {
+      "slots": [
+        [594, 143, 19, 19],
+        [618, 143, 19, 19],
+        [642, 143, 19, 19],
+        [666, 143, 19, 19]
+      ],
+      "min_pixels_per_dot": 50
+    },
+    "challenge_popup_dots": {
+      "slots": [
+        [594, 650, 19, 19],
+        [618, 650, 19, 19],
+        [642, 650, 19, 19],
+        [666, 650, 19, 19]
+      ],
+      "min_pixels_per_dot": 50
     }
   },
   "popup_regions": {
@@ -81,6 +119,9 @@
     "mission_box": [1116, 131],
     "upgrade_icon": [66, 456],
     "upgrade_first_button": [148, 628],
-    "upgrade_close": [320, 180]
+    "upgrade_close": [320, 180],
+    "challenge_top_button": [640, 130],
+    "challenge_popup_button": [640, 632],
+    "challenge_result_confirm": [640, 518]
   }
 }

@@ -18,6 +18,7 @@ from src.event.ports import (
 )
 
 from .config import MinigameEventConfig, load_event_config, load_screen_layout
+from .diagnostics import MinigameEvidence
 from .executor import MinigameExecutor
 from .models import MinigameAction, MinigameObservation, MinigameScreenState, MinigameStats
 from .observer import MinigameObserver
@@ -75,6 +76,18 @@ class MinigameEventBot:
         self._last_rest_skip_logged: bool = False
         self._pending_observation: Optional[MinigameObservation] = None
         self._mission_claim_pending: bool = False
+        self.diagnostic_history = MinigameEvidence(clock=self.clock)
+
+    def _remember_frame(self, obs: Optional[MinigameObservation], label: Optional[str] = None) -> None:
+        frame = getattr(self.observer, "last_screen", None)
+        state = obs.screen_state.value if obs is not None else None
+        details = obs.details if obs is not None else None
+        self.diagnostic_history.remember(frame, state=state, label=label, details=details)
+
+    def _observe(self, label: Optional[str] = None) -> MinigameObservation:
+        obs = self.observer.observe()
+        self._remember_frame(obs, label=label)
+        return obs
 
     def set_user_action(self, action: str) -> None:
         """Receive pause, resume, or stop commands from the GUI thread."""
@@ -97,6 +110,7 @@ class MinigameEventBot:
         self.stats = MinigameStats(start_time=time.time(), status="running")
         self._pending_observation = None
         self._mission_claim_pending = False
+        self.diagnostic_history.clear()
         consecutive_unknown = 0
         logger.info("미니게임 이벤트 자동화를 시작합니다.")
 
@@ -119,7 +133,7 @@ class MinigameEventBot:
                     observation = self._pending_observation
                     self._pending_observation = None
                 else:
-                    observation = self.observer.observe()
+                    observation = self._observe()
                     if self.user_action == "stop":
                         self.stats.status = "stopped"
                         self.stats.reason = "user_stopped"
@@ -146,35 +160,63 @@ class MinigameEventBot:
 
                 if decision.action == MinigameAction.CLOSE_POPUP:
                     self._last_rest_skip_logged = False
-                    logger.info("안내/레벨업 팝업을 닫습니다.")
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
+                    if decision.reason == "challenge_result":
+                        logger.info("승급 도전 성공 팝업을 닫습니다.")
+                    else:
+                        logger.info("안내/레벨업 팝업을 닫습니다.")
                     self.executor.close_popup(observation)
-                    next_obs = self._wait_for_states(MAIN_STATES, self.config.bag_transition_timeout_sec)
+                    next_obs = self._wait_for_states(
+                        (
+                            *MAIN_STATES,
+                            MinigameScreenState.REWARD_POPUP,
+                            MinigameScreenState.CONFIRM_POPUP,
+                        ),
+                        self.config.bag_transition_timeout_sec,
+                    )
                     if next_obs is not None:
                         self._pending_observation = next_obs
                     continue
 
                 if decision.action == MinigameAction.CLEAR_BAG:
                     self._last_rest_skip_logged = False
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
                     self._handle_clear_bag(observation)
                     continue
 
                 if decision.action == MinigameAction.CHECK_BAG:
                     self._last_rest_skip_logged = False
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
                     self._handle_check_bag(observation)
                     continue
 
                 if decision.action == MinigameAction.OPEN_UPGRADE:
                     self._last_rest_skip_logged = False
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
                     self._handle_open_upgrade(observation, reason=decision.reason)
                     continue
 
                 if decision.action == MinigameAction.PERFORM_UPGRADE:
                     self._last_rest_skip_logged = False
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
                     self._handle_perform_upgrade(observation)
+                    continue
+
+                if decision.action == MinigameAction.OPEN_CHALLENGE:
+                    self._last_rest_skip_logged = False
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
+                    self._handle_open_challenge(observation)
+                    continue
+
+                if decision.action == MinigameAction.START_CHALLENGE:
+                    self._last_rest_skip_logged = False
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
+                    self._handle_start_challenge(observation)
                     continue
 
                 if decision.action == MinigameAction.ACTIVATE_FEVER:
                     self._last_rest_skip_logged = False
+                    self._remember_frame(observation, label=f"before_{decision.action.value}")
                     self.stats.fever_attempts += 1
                     self.executor.tap_fever(observation)
                     activated = self.observer.verify_fever_activated(
@@ -229,7 +271,7 @@ class MinigameEventBot:
         while True:
             if self.user_action == "stop" or self.paused:
                 return latest
-            latest = self.observer.observe()
+            latest = self._observe()
             if latest.screen_state in target_states:
                 return latest
             now = self.clock()
@@ -259,7 +301,7 @@ class MinigameEventBot:
             self._interruptible_sleep(self.TRANSITION_POLL_SLICE_SEC)
             if self.user_action == "stop" or self.paused:
                 return
-            recheck = self.observer.observe()
+            recheck = self._observe()
             if recheck.screen_state in MAIN_STATES:
                 self._pending_observation = recheck
                 self.policy.mark_bag_checked(self.clock())
@@ -362,7 +404,7 @@ class MinigameEventBot:
             while True:
                 if self.user_action == "stop" or self.paused:
                     return
-                latest = self.observer.observe()
+                latest = self._observe()
                 if latest.screen_state in (MinigameScreenState.REWARD_POPUP, MinigameScreenState.CONFIRM_POPUP):
                     self._pending_observation = latest
                     return
@@ -375,7 +417,7 @@ class MinigameEventBot:
                         self._interruptible_sleep(self.UPGRADE_SETTLE_DELAY_SEC)
                         if self.user_action == "stop" or self.paused:
                             return
-                        latest = self.observer.observe()
+                        latest = self._observe()
                         if latest.screen_state in (
                             MinigameScreenState.REWARD_POPUP,
                             MinigameScreenState.CONFIRM_POPUP,
@@ -402,6 +444,83 @@ class MinigameEventBot:
                 return
 
         self._close_upgrade_and_backoff()
+
+    def _handle_open_challenge(self, observation: MinigameObservation) -> None:
+        logger.info("도전하기 버튼(초록불 4개)이 활성화되어 도전하기 팝업을 엽니다.")
+        self.executor.open_challenge(observation)
+        next_obs = self._wait_for_states(
+            (
+                MinigameScreenState.CHALLENGE_OPEN,
+                MinigameScreenState.CONFIRM_POPUP,
+                MinigameScreenState.REWARD_POPUP,
+            ),
+            self.config.bag_transition_timeout_sec,
+        )
+        if next_obs is not None:
+            self._pending_observation = next_obs
+        if next_obs is None or next_obs.screen_state not in (
+            MinigameScreenState.CHALLENGE_OPEN,
+            MinigameScreenState.CONFIRM_POPUP,
+            MinigameScreenState.REWARD_POPUP,
+        ):
+            self.policy.mark_challenge_backoff(self.clock())
+            self._interruptible_sleep(self.TRANSITION_POLL_SLICE_SEC)
+
+    def _handle_start_challenge(self, observation: MinigameObservation) -> None:
+        popup_ready = bool(observation.details.get("popup_challenge_ready", observation.challenge_ready))
+        if not popup_ready:
+            logger.info("도전하기 팝업의 초록불 4개가 확인되지 않아 팝업을 닫습니다.")
+            self.executor.close_popup(observation)
+            next_obs = self._wait_for_states(MAIN_STATES, self.config.bag_transition_timeout_sec)
+            if next_obs is not None:
+                self._pending_observation = next_obs
+            self.policy.mark_challenge_backoff(self.clock())
+            return
+
+        logger.info("도전하기 팝업에서 하단 도전하기 버튼(초록불 4개 확인)을 클릭합니다.")
+        self.executor.start_challenge(observation)
+        started_at = self.clock()
+        deadline = started_at + self.config.challenge_start_timeout_sec
+        saw_leave = False
+        while True:
+            if self.user_action == "stop" or self.paused:
+                return
+            latest = self._observe()
+            if latest.screen_state != MinigameScreenState.CHALLENGE_OPEN:
+                saw_leave = True
+            if latest.screen_state in (
+                MinigameScreenState.CHALLENGE_RUNNING,
+                MinigameScreenState.CHALLENGE_RESULT,
+                MinigameScreenState.REWARD_POPUP,
+                MinigameScreenState.CONFIRM_POPUP,
+                *MAIN_STATES,
+            ):
+                self.stats.challenges_started += 1
+                self.policy.mark_challenge_backoff(self.clock())
+                if latest.screen_state == MinigameScreenState.CHALLENGE_RUNNING:
+                    logger.info("도전하기가 시작되었습니다. 완료될 때까지 대기합니다.")
+                else:
+                    logger.info("도전하기 진입 요청을 완료했습니다. (누적 %d회)", self.stats.challenges_started)
+                self._pending_observation = latest
+                return
+            now = self.clock()
+            if not saw_leave and (now - started_at) >= self.config.bag_transition_timeout_sec:
+                break
+            if now >= deadline:
+                if saw_leave:
+                    self.stats.challenges_started += 1
+                    self.policy.mark_challenge_backoff(now)
+                    logger.info("도전하기 시작 후 화면 전환을 계속 확인합니다.")
+                    return
+                break
+            self._interruptible_sleep(min(self.TRANSITION_POLL_SLICE_SEC, max(0.0, deadline - now)))
+
+        logger.info("도전하기 버튼 클릭 후 화면 전환이 확인되지 않아 팝업을 닫습니다.")
+        self.executor.close_popup(MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_OPEN))
+        closed_obs = self._wait_for_states(MAIN_STATES, self.config.bag_transition_timeout_sec)
+        if closed_obs is not None:
+            self._pending_observation = closed_obs
+        self.policy.mark_challenge_backoff(self.clock())
 
     def _should_claim_mission_now(self, observation: MinigameObservation, now: float) -> bool:
         if not self._mission_claim_pending or self.config.mission_tap_count <= 0:

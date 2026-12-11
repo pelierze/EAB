@@ -31,6 +31,7 @@ class MinigamePolicy:
         self.upgrade_waiting_for_sells: bool = False
         self.sells_since_upgrade_close: int = 0
         self.upgrade_new_checked: bool = False
+        self.challenge_backoff_until: Optional[float] = None
 
     def is_bag_check_due(self, now: float) -> bool:
         """Return True when the periodic bag check interval has elapsed."""
@@ -96,6 +97,20 @@ class MinigamePolicy:
         """Mark the current N-badge upgrade notification as checked for this cycle."""
         self.upgrade_new_checked = True
 
+    def is_challenge_in_backoff(self, now: float) -> bool:
+        """Return True while challenge entry retries are temporarily paused."""
+        if self.challenge_backoff_until is None:
+            return False
+        return now < self.challenge_backoff_until
+
+    def mark_challenge_backoff(self, now: float) -> None:
+        """Pause repeated challenge attempts briefly after opening/starting or closing."""
+        self.challenge_backoff_until = now + self.config.challenge_backoff_sec
+
+    def clear_challenge_backoff(self) -> None:
+        """Clear any active challenge retry backoff."""
+        self.challenge_backoff_until = None
+
     def decide(self, observation: MinigameObservation, now: float) -> MinigameDecision:
         """Choose the next minigame action from the latest screen observation."""
         if self.last_bag_check_at is None:
@@ -103,7 +118,11 @@ class MinigamePolicy:
 
         state = observation.screen_state
 
-        if state in (MinigameScreenState.CONFIRM_POPUP, MinigameScreenState.REWARD_POPUP):
+        if state in (
+            MinigameScreenState.CONFIRM_POPUP,
+            MinigameScreenState.REWARD_POPUP,
+            MinigameScreenState.CHALLENGE_RESULT,
+        ):
             return MinigameDecision(MinigameAction.CLOSE_POPUP, state.value)
 
         if state == MinigameScreenState.BAG_OPEN:
@@ -111,6 +130,12 @@ class MinigamePolicy:
 
         if state == MinigameScreenState.UPGRADE_OPEN:
             return MinigameDecision(MinigameAction.PERFORM_UPGRADE, "upgrade_open")
+
+        if state == MinigameScreenState.CHALLENGE_OPEN:
+            return MinigameDecision(MinigameAction.START_CHALLENGE, "challenge_open")
+
+        if state == MinigameScreenState.CHALLENGE_RUNNING:
+            return MinigameDecision(MinigameAction.WAIT, "challenge_running")
 
         if state == MinigameScreenState.UNKNOWN:
             return MinigameDecision(MinigameAction.WAIT, "unknown_screen")
@@ -151,6 +176,14 @@ class MinigamePolicy:
             if self.is_fever_in_backoff(now):
                 return MinigameDecision(MinigameAction.WAIT, "fever_backoff")
             return MinigameDecision(MinigameAction.ACTIVATE_FEVER, "fever_ready")
+
+        if (
+            self.config.auto_challenge
+            and observation.challenge_ready
+            and state in (MinigameScreenState.MAIN_ACTIVE, MinigameScreenState.MAIN_RESTING)
+            and not self.is_challenge_in_backoff(now)
+        ):
+            return MinigameDecision(MinigameAction.OPEN_CHALLENGE, "challenge_ready")
 
         if (
             self.config.auto_upgrade

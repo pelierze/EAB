@@ -2,6 +2,7 @@
 
 from .bot import MinigameEventBot
 from .config import MinigameEventConfig, load_event_config, load_screen_layout
+from .diagnostics import MinigameEvidence
 from .executor import MinigameExecutor
 from .models import (
     MinigameAction,
@@ -17,6 +18,7 @@ __all__ = [
     "MinigameDecision",
     "MinigameEventBot",
     "MinigameEventConfig",
+    "MinigameEvidence",
     "MinigameExecutor",
     "MinigameObservation",
     "MinigameObserver",

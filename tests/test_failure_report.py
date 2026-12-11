@@ -47,6 +47,30 @@ class FailureReportTests(unittest.TestCase):
             report = save_failure_report(root, log, {}, bot, 'event', 'event')
             self.assertEqual((report / 'screen.png').read_bytes(), source.read_bytes())
 
+    def test_minigame_evidence_history_is_exported_in_failure_report(self):
+        from src.event.events.minigame import MinigameEvidence
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / 'bot.log'
+            log.write_text('도전 결과 인식 실패\n', encoding='utf-8')
+            evidence = MinigameEvidence(sample_interval_sec=0.0)
+            frame1 = np.full((20, 30, 3), 10, dtype=np.uint8)
+            frame2 = np.full((20, 30, 3), 20, dtype=np.uint8)
+            evidence.remember(frame1, state='challenge_running', details={'score': 0.99})
+            evidence.remember(frame2, state='unknown', label='unrecognized')
+            bot = SimpleNamespace(
+                observer=SimpleNamespace(last_screen=frame2),
+                diagnostic_history=evidence,
+            )
+            report = save_failure_report(root, log, {'status': 'failed', 'reason': 'unknown_screen_limit'}, bot, 's1', 'event')
+            manifest = json.loads((report / 'history' / 'frames.json').read_text(encoding='utf-8'))
+            self.assertEqual(len(manifest), 2)
+            self.assertEqual([item['state'] for item in manifest], ['challenge_running', 'unknown'])
+            self.assertEqual(manifest[1]['label'], 'unrecognized')
+            self.assertTrue((report / 'history' / '01.png').is_file())
+            self.assertTrue((report / 'history' / '02.png').is_file())
+
     def test_capture_failure_still_saves_log_and_reason(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
