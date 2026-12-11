@@ -10,10 +10,22 @@ class UpdateConfirmationDialog(simpledialog.Dialog):
         self.release = release
         self.current_version = current_version
         self.open_release_page = open_release_page
+        self.is_prerelease = bool(getattr(release, 'prerelease', False))
         self.confirmed = False
-        super().__init__(parent, title=i18n.tr('업데이트 안내'))
+        title_key = '프리릴리즈 업데이트 안내' if self.is_prerelease else '업데이트 안내'
+        super().__init__(parent, title=i18n.tr(title_key))
 
     def body(self, master):
+        if self.is_prerelease:
+            self.prerelease_warning_label = ttk.Label(
+                master,
+                text=i18n.tr('⚠️ 이 버전은 테스트용 프리릴리즈입니다. 예기치 않은 오류나 동작 불안정이 발생할 수 있습니다.'),
+                foreground='#C46A1A',
+                font=('맑은 고딕', 9, 'bold'),
+                wraplength=480,
+                justify=tk.LEFT,
+            )
+            self.prerelease_warning_label.pack(anchor=tk.W, padx=8, pady=(8, 4))
         ttk.Label(master, text=i18n.tr('현재 v{current} → 새 버전 {new}', current=self.current_version, new=self.release.version),
                   font=('맑은 고딕', 11, 'bold')).pack(anchor=tk.W, padx=8, pady=(8, 10))
         ttk.Label(master, text=i18n.tr('이번 버전에서 달라진 점')).pack(anchor=tk.W, padx=8)
@@ -32,7 +44,8 @@ class UpdateConfirmationDialog(simpledialog.Dialog):
         buttons.pack(fill=tk.X, padx=16, pady=(0, 12))
         ttk.Button(buttons, text=i18n.tr('릴리즈 페이지'), command=self.open_release_page).pack(side=tk.LEFT)
         ttk.Button(buttons, text=i18n.tr('나중에'), command=self.cancel).pack(side=tk.RIGHT, padx=(8, 0))
-        self.install_button = ttk.Button(buttons, text=i18n.tr('업데이트 후 재시작'), command=self.ok)
+        install_key = '프리릴리즈 업데이트 진행' if self.is_prerelease else '업데이트 후 재시작'
+        self.install_button = ttk.Button(buttons, text=i18n.tr(install_key), command=self.ok)
         self.install_button.pack(side=tk.RIGHT)
         self.bind('<Escape>', self.cancel)
 

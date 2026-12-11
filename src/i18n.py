@@ -227,6 +227,13 @@ _CATALOG: dict[str, dict[str, str]] = {
         "최신 버전  v{version}": "Up to date  v{version}",
         "새 버전 {version}": "New version {version}",
         "업데이트 후 재시작": "Update & Restart",
+        "프리릴리즈 {version}": "Pre-release {version}",
+        "프리릴리즈 업데이트": "Update Pre-release",
+        "프리릴리즈 업데이트 안내": "Pre-release Update Available",
+        "프리릴리즈 업데이트 진행": "Proceed with Pre-release Update",
+        "⚠️ 이 버전은 테스트용 프리릴리즈입니다. 예기치 않은 오류나 동작 불안정이 발생할 수 있습니다.": "⚠️ This is a pre-release test build. Unexpected errors or instability may occur.",
+        "프리릴리즈 최종 확인": "Confirm Pre-release Update",
+        "프리릴리즈({version})는 테스트 버전으로 예기치 않은 오류나 동작 불안정이 발생할 수 있습니다.\n정말로 이 프리릴리즈로 업데이트하고 재시작하시겠습니까?": "Pre-release ({version}) is a test build and may contain unexpected bugs or instability.\nAre you sure you want to update to this pre-release and restart?",
 
         # ADB Controls
         "IP 주소:": "IP Address:",

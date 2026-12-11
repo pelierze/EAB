@@ -53,7 +53,7 @@ if __package__ in (None, ""):
     from src.json_macro_engine import JsonMacroEngine
     from src.penguin_bot import PenguinBot
     from src.event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
-    from src.release_checker import get_available_update
+    from src.release_checker import get_available_update, get_available_updates
     from src.update_dialog import UpdateConfirmationDialog
     from src.remote_script import RemoteScriptUpdater
     from src.secret_shop_bot import SecretShopBot
@@ -76,7 +76,7 @@ else:
     from .json_macro_engine import JsonMacroEngine
     from .penguin_bot import PenguinBot
     from .event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
-    from .release_checker import get_available_update
+    from .release_checker import get_available_update, get_available_updates
     from .update_dialog import UpdateConfirmationDialog
     from .remote_script import RemoteScriptUpdater
     from .secret_shop_bot import SecretShopBot
@@ -331,6 +331,24 @@ class SessionView:
         )
         self.release_link_btn.pack(anchor="e", pady=(8, 0))
         self.release_link_btn.pack_forget()
+
+        self.prerelease_status_label = ttk.Label(
+            self.release_info_frame,
+            text="",
+            foreground="#C46A1A",
+            style="StatusInline.TLabel",
+        )
+        self.prerelease_status_label.pack(anchor="e")
+        self.prerelease_status_label.pack_forget()
+
+        self.prerelease_link_btn = ttk.Button(
+            self.release_info_frame,
+            text="프리릴리즈 업데이트",
+            style="Secondary.TButton",
+            command=self._open_prerelease_page,
+        )
+        self.prerelease_link_btn.pack(anchor="e", pady=(4, 0))
+        self.prerelease_link_btn.pack_forget()
 
         # Row 1-A: ADB 연결 컨트롤 프레임
         self.adb_ctrl_frame = ttk.Frame(self.connection_frame)
@@ -836,19 +854,32 @@ class SessionView:
 
     def _sync_release_status(self):
         release = getattr(self.app, "release_info", None)
+        prerelease = getattr(self.app, "prerelease_info", None)
         if not getattr(self.app, "release_check_complete", False):
             self.release_status_label.configure(text=i18n.tr("릴리즈 확인 중..."))
             self.release_link_btn.pack_forget()
+            self.prerelease_status_label.pack_forget()
+            self.prerelease_link_btn.pack_forget()
             return
 
         if not release:
             self.release_status_label.configure(text=i18n.tr("최신 버전  v{version}", version=APP_VERSION))
             self.release_link_btn.pack_forget()
-            return
+        else:
+            self.release_status_label.configure(text=i18n.tr("새 버전 {version}", version=release.version))
+            self.release_link_btn.configure(text=i18n.tr("업데이트 후 재시작"))
+            self.release_link_btn.pack(anchor="e", pady=(8, 0))
 
-        self.release_status_label.configure(text=i18n.tr("새 버전 {version}", version=release.version))
-        self.release_link_btn.configure(text=i18n.tr("업데이트 후 재시작"))
-        self.release_link_btn.pack(anchor="e", pady=(8, 0))
+        if prerelease:
+            self.prerelease_status_label.configure(
+                text=i18n.tr("프리릴리즈 {version}", version=prerelease.version)
+            )
+            self.prerelease_status_label.pack(anchor="e", pady=(6, 0))
+            self.prerelease_link_btn.configure(text=i18n.tr("프리릴리즈 업데이트"))
+            self.prerelease_link_btn.pack(anchor="e", pady=(4, 0))
+        else:
+            self.prerelease_status_label.pack_forget()
+            self.prerelease_link_btn.pack_forget()
 
     def _set_connection_status(self, raw_text: str, foreground: str = None):
         self._conn_status_raw = raw_text
@@ -1011,7 +1042,10 @@ class SessionView:
         self.expand_log_btn.config(text=i18n.tr('옵션 다시 보기' if self.frame.expanded else '로그 확대'))
 
     def _open_release_page(self):
-        self.app._request_app_update()
+        self.app._request_app_update(getattr(self.app, "release_info", None))
+
+    def _open_prerelease_page(self):
+        self.app._request_app_update(getattr(self.app, "prerelease_info", None))
 
     def add_log_handler(self):
         text_handler = TextHandler(self.log_text, self.name)
@@ -2810,8 +2844,11 @@ class SecretShopGUI:
         self.remote_settings = {}
         self.macro_definitions = [self._default_macro_definition()]
         self.release_info = None
+        self.prerelease_info = None
         self.release_prompted = False
+        self.prerelease_prompted = False
         self.release_check_complete = False
+        self._active_update_release = None
         self.window_icon_image = None
 
         self._apply_modern_style()
@@ -3238,8 +3275,8 @@ class SecretShopGUI:
         self.root.after(0, lambda: self._apply_settings_update(config, source))
 
     def _load_release_update(self):
-        release = get_available_update()
-        self.root.after(0, lambda: self._apply_release_update(release))
+        release, prerelease = get_available_updates()
+        self.root.after(0, lambda: self._apply_release_update(release, prerelease))
 
     def _apply_settings_update(self, config, source):
         if self.is_closing:
@@ -3263,32 +3300,37 @@ class SecretShopGUI:
         version = config.get("script_version", config.get("config_version", "unknown"))
         logger.info("원격 스크립트 동기화 완료 (%s, 버전: %s)", source, version)
 
-    def _apply_release_update(self, release):
+    def _apply_release_update(self, release, prerelease=None):
         if self.is_closing:
             return
 
         self.release_check_complete = True
         self.release_info = release
+        self.prerelease_info = prerelease
         for session in self.sessions:
             session._sync_release_status()
 
-        if not release:
-            return
+        if release:
+            logger.info("새 릴리즈를 확인했습니다: %s (%s)", release.version, release.url)
+        if prerelease:
+            logger.info("새 프리릴리즈를 확인했습니다: %s (%s)", prerelease.version, prerelease.url)
 
-        logger.info("새 릴리즈를 확인했습니다: %s (%s)", release.version, release.url)
-
-        if not self.release_prompted:
+        if release and not self.release_prompted:
             self.release_prompted = True
-            self._request_app_update()
+            self._request_app_update(release)
+        elif not release and prerelease and not self.prerelease_prompted:
+            self.prerelease_prompted = True
+            self._request_app_update(prerelease)
 
-    def _request_app_update(self):
-        if self.is_closing or self.update_in_progress or not self.release_info:
+    def _request_app_update(self, release=None):
+        target_release = release if release is not None else getattr(self, "release_info", None)
+        if self.is_closing or self.update_in_progress or not target_release:
             return
         if not getattr(sys, 'frozen', False):
-            self._open_release_page()
+            self._open_release_page(target_release)
             return
         try:
-            release_assets(self.release_info)
+            release_assets(target_release)
             try:
                 resolve_updater_executable(Path(sys.executable).parent)
             except ValueError:
@@ -3299,11 +3341,24 @@ class SecretShopGUI:
                 i18n.tr('{error}\n\n다운로드 페이지를 여시겠습니까?', error=i18n.tr(str(exc))),
                 parent=self.root,
             ):
-                self._open_release_page()
+                self._open_release_page(target_release)
             return
-        if not UpdateConfirmationDialog(self.root, self.release_info, APP_VERSION,
-                                        self._open_release_page).confirmed:
+        if not UpdateConfirmationDialog(self.root, target_release, APP_VERSION,
+                                        lambda r=target_release: self._open_release_page(r)).confirmed:
             return
+        if getattr(target_release, 'prerelease', False):
+            if not messagebox.askyesno(
+                i18n.tr('프리릴리즈 최종 확인'),
+                i18n.tr(
+                    '프리릴리즈({version})는 테스트 버전으로 예기치 않은 오류나 동작 불안정이 발생할 수 있습니다.\n정말로 이 프리릴리즈로 업데이트하고 재시작하시겠습니까?',
+                    version=target_release.version,
+                ),
+                icon='warning',
+                default='no',
+                parent=self.root,
+            ):
+                return
+        self._active_update_release = target_release
         self.update_in_progress = True
         self.update_window = tk.Toplevel(self.root)
         self.update_window.title(i18n.tr('앱 업데이트'))
@@ -3319,7 +3374,8 @@ class SecretShopGUI:
 
     def _download_app_update(self):
         try:
-            plan = prepare_update(self.release_info, Path(sys.executable).parent,
+            target_release = getattr(self, '_active_update_release', None) or self.release_info
+            plan = prepare_update(target_release, Path(sys.executable).parent,
                 lambda text: self.root.after(0, lambda value=text: self.update_status.configure(text=value)))
             self.root.after(0, lambda: self._app_update_downloaded(plan))
         except Exception as exc:
@@ -3453,11 +3509,12 @@ class SecretShopGUI:
             parent=self.root,
         )
 
-    def _open_release_page(self):
-        if not self.release_info or not self.release_info.url:
+    def _open_release_page(self, release=None):
+        target = release if release is not None else getattr(self, "release_info", None)
+        if not target or not target.url:
             return
         try:
-            webbrowser.open(self.release_info.url)
+            webbrowser.open(target.url)
         except Exception as exc:
             logger.error("릴리즈 페이지를 열지 못했습니다: %s", exc)
 

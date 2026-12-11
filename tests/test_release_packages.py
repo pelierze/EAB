@@ -26,7 +26,9 @@ class EabReleaseTest(unittest.TestCase):
             (self.build / name).write_bytes(name.encode())
         for name in (*RUNTIME_FILES, *used_images(ROOT), 'update_config.json',
                      'remote_script.json', 'src/chaos/recruitment_layout.json',
-                     'src/chaos/node_layout.json', 'python312.dll'):
+                     'src/chaos/node_layout.json',
+                     'src/event/events/minigame/event_config.json',
+                     'src/event/events/minigame/screen_layout.json', 'python312.dll'):
             path = self.build / '_internal' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
