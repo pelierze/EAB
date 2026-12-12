@@ -14,6 +14,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Optional
 
+from .update_https import open_update_url
 from .app_identity import RELEASE_REPOSITORY, SUPPORTED_RELEASE_REPOSITORIES
 from .version import APP_VERSION
 
@@ -113,7 +114,7 @@ def _fetch_json(api_url: str, max_bytes: int = 128 * 1024):
             "Accept": "application/vnd.github+json",
         },
     )
-    with urllib.request.urlopen(request, timeout=5) as response:
+    with open_update_url(request, timeout=5) as response:
         if response.status != 200:
             raise RuntimeError(f"unexpected status: {response.status}")
         return json.loads(response.read(max_bytes).decode("utf-8"))

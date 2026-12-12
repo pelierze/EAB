@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "v1.8.4",
+    [string]$Version = "v1.8.5",
     [string]$PythonExecutable = "python",
     [string]$ReleaseDirectory = "release",
     [switch]$SkipDependencyInstall
@@ -113,6 +113,23 @@ if (-not (Test-Path $BuiltDir)) {
 if (-not (Test-Path (Join-Path $BuiltDir "EAB-Updater.exe"))) {
     throw "Automatic updater executable is missing from the build."
 }
+
+# Update the certifi pin in requirements.txt to refresh the bundled trust roots.
+Write-Host "Checking the packaged CA bundle..."
+& $PythonExecutable -c @"
+import certifi, pathlib, ssl, sys
+root = pathlib.Path(sys.argv[1]) / '_internal'
+pem = root / 'certifi' / 'cacert.pem'
+pin = 'certifi==' + certifi.__version__
+if pin not in pathlib.Path('requirements.txt').read_text(encoding='utf-8').splitlines():
+    sys.exit('Installed certifi differs from requirements.txt')
+if pem.read_bytes() != pathlib.Path(certifi.where()).read_bytes() or not ssl.create_default_context(cafile=str(pem)).get_ca_certs():
+    sys.exit('Missing or invalid packaged CA bundle')
+if not list(root.glob('certifi-*.dist-info/licenses/LICENSE*')):
+    sys.exit('Missing certifi license')
+print(pin)
+"@ $BuiltDir
+if ($LASTEXITCODE -ne 0) { throw "CA bundle validation failed." }
 
 Write-Host "Validating and creating EAB release package..."
 & $PythonExecutable -m build_support.release_packages --source $BuiltDir --output $ReleaseRoot --version $NormalizedVersion

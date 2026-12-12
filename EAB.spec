@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 # Keep packaging policy in a testable module; do not bundle whole image trees.
 import sys
@@ -28,7 +28,9 @@ datas = collect_images() + collect_runtime_files(SPECPATH) + [
     ('src/chaos/node_layout.json', 'src/chaos'),
     ('src/event/events/minigame/event_config.json', 'src/event/events/minigame'),
     ('src/event/events/minigame/screen_layout.json', 'src/event/events/minigame'),
-] + collect_icons() + collect_data_files(
+] + collect_icons() + copy_metadata('certifi') + collect_data_files(
+    'certifi', includes=['cacert.pem'],
+) + collect_data_files(
     'rapidocr_onnxruntime',
     includes=['config.yaml', 'models/*.onnx'],
 )

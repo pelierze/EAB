@@ -13,6 +13,7 @@ import urllib.request
 from urllib.parse import urlparse
 import zipfile
 
+from .update_https import open_update_url
 from .app_identity import (UPDATE_PACKAGE_NAME, SUPPORTED_RELEASE_REPOSITORIES,
                            SUPPORTED_PACKAGE_NAMES, UPDATE_MANAGED_FILES,
                            resolve_app_executable, resolve_updater_executable)
@@ -67,7 +68,7 @@ def release_assets(release):
 def download(url, destination, limit, progress=lambda text: None):
     request = urllib.request.Request(url, headers={'User-Agent': APP + '-Updater'})
     size = 0
-    with urllib.request.urlopen(request, timeout=30) as response, destination.open('xb') as out:
+    with open_update_url(request, timeout=30) as response, destination.open('xb') as out:
         total = int(response.headers.get('Content-Length') or 0)
         if total > limit:
             raise ValueError(i18n.tr('업데이트 파일 크기 제한을 초과했습니다.'))
