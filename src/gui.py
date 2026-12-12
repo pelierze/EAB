@@ -97,6 +97,8 @@ else:
     )
     from . import i18n
 
+from src.log_retention import BotLogHandler, CleanupResult, cleanup_logs, trim_records
+
 logger = logging.getLogger(__name__)
 LOG_SESSION = contextvars.ContextVar("log_session", default="App")
 SUPPORT_URL = "https://buymeacoffee.com/pelierze"
@@ -349,6 +351,7 @@ class SessionView:
         "log_frame",
         "log_title_label",
         "clear_log_btn",
+        "cleanup_btn",
         "expand_log_btn",
         "log_text",
     })
@@ -659,6 +662,9 @@ class SessionView:
 
         self.clear_log_btn = ttk.Button(log_header_frame, text="로그 클리어", command=self._clear_log)
         self.clear_log_btn.pack(side=tk.RIGHT, anchor="n")
+        self.cleanup_btn = ttk.Button(log_header_frame, text=i18n.tr("누적 파일 정리"),
+                                      style="Secondary.TButton", command=lambda: self.app._cleanup_logs(manual=True))
+        self.cleanup_btn.pack(side=tk.RIGHT, padx=(0, 8))
         self.expand_log_btn = ttk.Button(log_header_frame, text='옵션 다시 보기' if self.frame.expanded else '로그 확대', command=self._toggle_log)
         self.expand_log_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
@@ -1234,6 +1240,7 @@ class SessionView:
 
         self.log_title_label.config(text=i18n.tr("로그"))
         self.clear_log_btn.config(text=i18n.tr("로그 클리어"))
+        self.cleanup_btn.config(text=i18n.tr("누적 파일 정리"))
         self.expand_log_btn.config(text=i18n.tr('옵션 다시 보기' if self.frame.expanded else '로그 확대'))
 
     def _apply_tab_ui_language(self, tab_id: str) -> None:
@@ -2616,7 +2623,15 @@ class SessionView:
         state = tk.NORMAL if (not self.is_running and self.event_auto_challenge_var.get()) else tk.DISABLED
         self.event_challenge_retry_entry.config(state=state)
 
+    def _manual_cleanup_busy(self):
+        if getattr(self, '_clearing_records', False):
+            messagebox.showinfo(i18n.tr("누적 파일 정리"), i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
+            return True
+        return False
+
     def _start_bot(self):
+        if self._manual_cleanup_busy():
+            return
         with log_session(self.name):
             if self.is_running or getattr(self, '_stove_resize_pending', False):
                 return
@@ -2724,6 +2739,8 @@ class SessionView:
 
 
     def _start_event_bot(self):
+        if self._manual_cleanup_busy():
+            return
         with log_session(self.name):
             if self.is_running or getattr(self, "_stove_resize_pending", False):
                 return
@@ -2812,6 +2829,8 @@ class SessionView:
             self.bot_thread.start()
 
     def _start_penguin_bot(self):
+        if self._manual_cleanup_busy():
+            return
         with log_session(self.name):
             if self.is_running or getattr(self, '_stove_resize_pending', False):
                 return
@@ -2849,6 +2868,8 @@ class SessionView:
             self.bot_thread.start()
 
     def _start_chaos_bot(self):
+        if self._manual_cleanup_busy():
+            return
         with log_session(self.name):
             if self.is_running or getattr(self, '_stove_resize_pending', False) or (self.bot_thread and self.bot_thread.is_alive()):
                 return
@@ -2935,6 +2956,7 @@ class SessionView:
 
     def _finish_chaos_run(self, stats):
         self.is_running = False
+        self.bot = None  # Release the shared frame history after any report has been written.
         self._update_chaos_stats(stats)
         self._set_running_ui(False)
         if stats.get("status") == "completed":
@@ -3465,8 +3487,11 @@ class SessionView:
             if not file_path:
                 return
 
-            test_thread = threading.Thread(target=self._run_image_test, args=(file_path,), daemon=True)
-            test_thread.start()
+            if self.app._cleanup_running or (getattr(self, 'image_test_thread', None) and self.image_test_thread.is_alive()):
+                messagebox.showinfo(i18n.tr("누적 파일 정리"), i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
+                return
+            self.image_test_thread = threading.Thread(target=self._run_image_test, args=(file_path,), daemon=True)
+            self.image_test_thread.start()
 
     def _run_image_test(self, image_path):
         with log_session(self.name):
@@ -3557,6 +3582,8 @@ class SessionView:
                 logger.info("=" * 60)
             except Exception as e:
                 logger.error("테스트 중 오류 발생: %s", e, exc_info=True)
+            finally:
+                trim_records(self.runtime_dir, 'image_test')
 
     def log(self, message):
         logger.info(message)
@@ -3575,6 +3602,7 @@ class SecretShopGUI:
         self.root.resizable(True, True)
         self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
         self.is_closing = False
+        self._cleanup_running = False
         self.update_in_progress = False
         self.update_plan = None
         self.remote_settings = {}
@@ -4008,6 +4036,49 @@ class SecretShopGUI:
             "on_disabled": _make_square(colors.get("surface_alt", "#f6efe6"), colors.get("line", "#c4b5a5"), is_checked=True, inner_color=colors.get("muted", "#8c7b6c")),
         }
 
+    def _cleanup_logs(self, manual=False):
+        title = i18n.tr("누적 파일 정리")
+        if self._cleanup_running:
+            if manual:
+                messagebox.showinfo(title, i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
+            return
+        if manual:
+            for session in self.sessions:
+                threads = (session.bot_thread, getattr(session, 'image_test_thread', None))
+                if session.is_running or any(t and t.is_alive() for t in threads) or self.update_in_progress:
+                    messagebox.showinfo(title, i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
+                    return
+            if not messagebox.askyesno(title, i18n.tr(
+                    "모든 세션의 탐사 기록, 미확인 이벤트, 오류 보고서, 이미지 테스트 및 이전 로그 파일을 삭제할까요? 현재 로그와 설정은 유지됩니다."),
+                    default=messagebox.NO):
+                return
+        self._cleanup_running = True
+        for session in self.sessions:
+            session._clearing_records = manual
+        root = get_resource_root() / 'logs'
+
+        def finish(result):
+            self._cleanup_running = False
+            for session in self.sessions:
+                session._clearing_records = False
+            if manual and not self.is_closing:
+                messagebox.showinfo(title, i18n.tr(
+                    "파일 {count}개 정리 · {size:.1f} MB 확보 · 건너뛴 항목 {skipped}개",
+                    count=result.files, size=result.bytes_removed / 1024**2, skipped=result.skipped))
+
+        def worker():
+            try:
+                result = cleanup_logs(root, clear=manual)
+            except Exception:
+                logger.exception("누적 파일 정리 실패")
+                result = CleanupResult(skipped=1)
+            logger.info("누적 파일 정리 완료: %d개, %.1f MiB, 건너뜀 %d개",
+                        result.files, result.bytes_removed / 1024**2, result.skipped)
+            if not self.is_closing:
+                self.root.after(0, finish, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _setup_logging(self):
         self._logging_initialized = True
         root_logger = logging.getLogger()
@@ -4022,7 +4093,7 @@ class SecretShopGUI:
 
         log_file = get_resource_root() / "logs" / "bot.log"
         log_file.parent.mkdir(exist_ok=True)
-        file_handler = logging.FileHandler(log_file, encoding="utf-8")
+        file_handler = BotLogHandler(log_file)
         file_handler.addFilter(SessionContextFilter())
         file_handler.setFormatter(logging.Formatter("%(asctime)s - [%(session_name)s] - %(levelname)s - %(message)s"))
         root_logger.addHandler(file_handler)
@@ -4368,7 +4439,8 @@ def run_gui(update_ready=None):
     root = tk.Tk()
     if sv_ttk:
         sv_ttk.set_theme("light")
-    SecretShopGUI(root)
+    app = SecretShopGUI(root)
+    root.after_idle(app._cleanup_logs)
     if update_ready is not None:
         root.after(500, lambda: Path(update_ready).write_text('ready', encoding='ascii'))
     root.mainloop()

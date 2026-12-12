@@ -20,7 +20,7 @@ class ExplorationEvidenceTests(unittest.TestCase):
         with patch('src.chaos.debug.time.monotonic', return_value=0) as clock, \
                 patch('src.chaos.debug.cv2.imencode') as encode:
             for second in range(30):
-                clock.return_value = second
+                clock.return_value = second * 15
                 frame.fill(second)
                 evidence.remember(frame, phase='waiting')
                 evidence.remember(frame, phase='waiting')

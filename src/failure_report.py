@@ -11,8 +11,32 @@ import cv2
 import numpy as np
 
 from .version import APP_VERSION
+from .log_retention import trim_records
 
 logger = logging.getLogger(__name__)
+
+
+def _recent_log(log_file):
+    remaining = 256 * 1024
+    chunks = []
+    for path in (log_file, log_file.with_name(log_file.name + '.1')):
+        if chunks and not path.is_file():
+            break
+        try:
+            with path.open('rb') as stream:
+                size = stream.seek(0, 2)
+                stream.seek(max(0, size - remaining))
+                part = stream.read(remaining)
+        except OSError:
+            if chunks:
+                break
+            raise
+        chunks.append(part.partition(b'\n')[2] if size > remaining else part)
+        remaining -= len(part)
+        if not remaining:
+            break
+    text = b''.join(reversed(chunks)).decode('utf-8', errors='replace')
+    return '\n'.join(text.splitlines()[-1000:])
 
 
 def save_failure_report(log_root, log_file, result, bot, session, mode, controller=None):
@@ -102,6 +126,8 @@ def save_failure_report(log_root, log_file, result, bot, session, mode, controll
         runtime_dir = getattr(active, 'runtime_dir', None)
         if isinstance(runtime_dir, (str, Path)):
             for filename in ('failure.json', 'recognition_timeout.json'):
+                if filename not in getattr(active, 'diagnostic_files', (filename,)):
+                    continue
                 source = Path(runtime_dir) / filename
                 try:
                     if source.is_file():
@@ -119,14 +145,7 @@ def save_failure_report(log_root, log_file, result, bot, session, mode, controll
             except Exception as exc:
                 metadata.setdefault('log_flush_errors', []).append(str(exc))
         try:
-            with Path(log_file).open('rb') as stream:
-                stream.seek(0, 2)
-                size = stream.tell()
-                stream.seek(max(0, size - 256 * 1024))
-                tail = stream.read().decode('utf-8', errors='replace')
-            if size > 256 * 1024:
-                tail = tail.partition('\n')[2]
-            tail = '\n'.join(tail.splitlines()[-1000:])
+            tail = _recent_log(Path(log_file))
         except Exception as exc:
             metadata['log_error'] = str(exc)
             tail = f'최근 로그를 읽지 못했습니다: {exc}'
@@ -135,6 +154,7 @@ def save_failure_report(log_root, log_file, result, bot, session, mode, controll
         (folder / 'recent.log').write_text(header + tail + '\n', encoding='utf-8')
         (folder / 'report.json').write_text(
             json.dumps(metadata, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
+        trim_records(folder.parent, 'report')
         return folder
     except Exception:
         logger.exception('비정상 종료 보고서 저장 실패. 기존 실행 오류는 bot.log에서 확인해 주세요.')

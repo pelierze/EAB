@@ -222,6 +222,13 @@ _CATALOG: dict[str, dict[str, str]] = {
         "● 연결 실패": "● Conn. Failed",
         "● 사용 중": "● In Use",
 
+        "누적 파일 정리": "Clean up files",
+        "진행 중인 작업이 끝난 뒤 다시 시도하세요.": "Try again when the current task finishes.",
+        "모든 세션의 탐사 기록, 미확인 이벤트, 오류 보고서, 이미지 테스트 및 이전 로그 파일을 삭제할까요? 현재 로그와 설정은 유지됩니다.":
+            "Delete exploration records, unknown events, error reports, image tests and old logs for all sessions? The current log and settings will be kept.",
+        "파일 {count}개 정리 · {size:.1f} MB 확보 · 건너뛴 항목 {skipped}개":
+            "Removed {count} files · Freed {size:.1f} MB · Skipped {skipped} items",
+
         # Release / Update Status
         "업데이트 확인": "Check for updates",
         "업데이트 확인 실패": "Update check failed",

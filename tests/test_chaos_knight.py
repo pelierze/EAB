@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 
@@ -153,11 +153,10 @@ class KnightFlowTest(unittest.TestCase):
         self.adb.tap.assert_not_called()
 
     def test_failed_capture_never_reads_stale_file(self):
-        self.adb.screenshot.return_value = False
-        with patch('src.chaos.bot.read_image') as read:
-            with self.assertRaises(RuntimeError):
-                KnightRecruitmentBot._capture(self.bot)
-            read.assert_not_called()
+        self.adb.capture_frame.return_value = None
+        with self.assertRaises(RuntimeError):
+            KnightRecruitmentBot._capture(self.bot)
+        self.adb.screenshot.assert_not_called()
 
     def test_failed_tap_is_not_retried(self):
         self.adb.tap.side_effect = None

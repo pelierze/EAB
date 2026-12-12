@@ -9,6 +9,7 @@ from collections import deque
 import cv2
 
 from src.image_matcher import ImageMatcher
+from src.log_retention import HISTORY_SECONDS
 from .template_masks import color_error
 
 logger = logging.getLogger(__name__)
@@ -24,12 +25,18 @@ class ExplorationEvidence:
         self.last_state = None
         self.sequence = 0
 
+    def _expire(self, now):
+        for records in (self.recent, self.transitions):
+            while records and now - records[0]['monotonic'] >= HISTORY_SECONDS:
+                records.popleft()
+
     def remember(self, screen, *, phase=None, state=None, pending=False, label=None):
         now = time.monotonic()
+        self._expire(now)
         important = label is not None or (state is not None and state != self.last_state)
         if state is not None:
             self.last_state = state
-        if not important and now - self.last_sample < 1:
+        if not important and now - self.last_sample < HISTORY_SECONDS / self.recent.maxlen:
             return
         self.sequence += 1
         record = dict(sequence=self.sequence, time=time.time(), monotonic=now,
@@ -42,6 +49,7 @@ class ExplorationEvidence:
             self.last_sample = now
 
     def export(self, directory):
+        self._expire(time.monotonic())
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         records = sorted([*self.recent, *self.transitions], key=lambda r: r['sequence'])

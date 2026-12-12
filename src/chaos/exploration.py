@@ -6,6 +6,7 @@ import hashlib
 import json
 import random
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,7 @@ from .node_observer import DETAIL_STATES, NodeObserver
 from .errors import RecognitionPending
 from .pause import ExplorationPause, ResumeExploration
 from .event_flow import run_event_flow, EVENT_STATES, TERMINALS
-from .debug import ExplorationEvidence
+from src.log_retention import trim_records
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,9 @@ class NodeProgressionBot(KnightRecruitmentBot):
         self.diagnostic_capture = diagnostic_capture
         self.rank_priority = list(rank_priority) if rank_priority else ['wukong', 'jenua']
         self.last_screen = None
-        self.diagnostic_history = ExplorationEvidence()
+        if diagnostic_capture:
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            self.screen_path = self.runtime_dir / 'current.png'
         self.event_context = False
         self._event_intro_pending = False
         self.report_root = Path(runtime_dir) / 'unknown_events'
@@ -134,16 +137,6 @@ class NodeProgressionBot(KnightRecruitmentBot):
             self._report('failed', self.last_screen, {'phase': self.stats.get('phase'),
                 'reason': self.stats.get('reason'), 'registered_event': self.pending_event_id})
 
-    def _remember_evidence(self, screen, state=None, label=None):
-        history = getattr(self, 'diagnostic_history', None)
-        if not isinstance(history, ExplorationEvidence):
-            return
-        try:
-            history.remember(screen, phase=self.stats.get('phase'), state=state,
-                pending=getattr(self, '_story_skip_confirmation_pending', False), label=label)
-        except Exception:
-            logger.warning('탐사 화면 이력 보관 실패', exc_info=True)
-
     def _save_failure_diagnostic(self, label, phase=None):
         trace = getattr(self, 'debug_recorder', None)
         if trace:
@@ -152,6 +145,7 @@ class NodeProgressionBot(KnightRecruitmentBot):
         if not isinstance(self.last_screen, np.ndarray):
             return
         try:
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
             path = self.runtime_dir / label
             success, encoded = cv2.imencode('.png', self.last_screen)
             if not success:
@@ -200,6 +194,7 @@ class NodeProgressionBot(KnightRecruitmentBot):
                     metadata.setdefault('marker_errors', {})[name] = str(exc)
             path.with_suffix('.json').write_text(json.dumps(metadata, ensure_ascii=False,
                 indent=2), encoding='utf-8')
+            self.diagnostic_files.add(path.with_suffix('.json').name)
             logger.warning('탐사 진단 기록: %s (.png, .json)', path)
         except Exception:
             logger.exception('탐사 진단 기록 저장 실패 — 기존 오류를 유지합니다.')
@@ -217,6 +212,7 @@ class NodeProgressionBot(KnightRecruitmentBot):
             self.report_dir = self.report_root / (time.strftime('%Y%m%d_%H%M%S')+'_'+str(time.time_ns()%1000000))
             self.report_sequence = 0
             self._report('choices',screen,metadata)
+            trim_records(self.report_root, 'unknown_events')
 
     @staticmethod
     def _event_signature(screen):
@@ -1535,14 +1531,27 @@ class ExplorationBot:
         self.pause_control = ExplorationPause()
         self.recruitment.pause_control = self.nodes.pause_control = self.pause_control
         self._resume_scan = False
+        self.diagnostic_history = self.nodes.diagnostic_history
+        self.debug_mode = debug_mode
         self.debug_recorder = None
-        if debug_mode:
-            from .debug import ExplorationDebugRecorder
-            try:
-                self.debug_recorder = ExplorationDebugRecorder(self.recruitment.runtime_dir / 'debug')
-                logger.info('탐사 디버그 기록: %s', self.debug_recorder.directory)
-            except OSError:
-                logger.warning('탐사 디버그 기록 초기화 실패', exc_info=True)
+        self._prepare_round()
+
+    def _prepare_round(self):
+        self.recruitment.diagnostic_history = self.nodes.diagnostic_history = self.diagnostic_history
+        if not self.debug_mode:
+            return
+        from .debug import ExplorationDebugRecorder
+        if self.debug_recorder:
+            self.debug_recorder.close()
+            self.debug_recorder = None
+        try:
+            parent = Path(self._args[2])
+            parent.mkdir(parents=True, exist_ok=True)
+            folder = Path(tempfile.mkdtemp(prefix='chaos_recruitment_', dir=parent))
+            self.debug_recorder = ExplorationDebugRecorder(folder / 'debug')
+            logger.info('탐사 디버그 기록: %s', self.debug_recorder.directory)
+        except OSError:
+            logger.warning('탐사 디버그 기록 초기화 실패', exc_info=True)
 
     def set_user_action(self, action):
         if action == 'pause':
@@ -1576,6 +1585,7 @@ class ExplorationBot:
             if key in old_nodes.stats:
                 self.nodes.stats[key] = old_nodes.stats[key]
         self.recruitment.stats['clicks'] = old_recruitment.stats.get('clicks', 0)
+        self.recruitment.diagnostic_history = self.nodes.diagnostic_history = self.diagnostic_history
         self.nodes.auto_verified = old_nodes.auto_verified
         self.nodes.auto_tapped = old_nodes.auto_tapped
         self.nodes.event_context = old_nodes.event_context
@@ -1616,6 +1626,8 @@ class ExplorationBot:
             logger.info('자동 탐사 반복 설정: 목표 완주 %d회, 패배 재도전=%s', self.target_clears, self.repeat_on_failure)
             while True:
                 try:
+                    if self.debug_recorder and not self._resume_scan:
+                        trim_records(self.debug_recorder.directory.parent.parent, 'exploration')
                     result = self._run_stages()
                 except ResumeExploration:
                     self._restart_after_pause()
@@ -1645,6 +1657,7 @@ class ExplorationBot:
                     self.nodes = NodeProgressionBot(adb, root, runtime_dir, max_nodes=max_nodes, **self.node_options)
                     self.recruitment.stop_event = self.nodes.stop_event = stop
                     self.active = self.recruitment
+                    self._prepare_round()
                     logger.info('탐사 미완주·패배 후 재도전 시작: %d회차 (완주 %d/%d회, 패배 %d회)',
                                 self.attempt, self.cleared_rounds, self.target_clears, self.failed_rounds)
                     continue
@@ -1669,6 +1682,7 @@ class ExplorationBot:
                     self.nodes = NodeProgressionBot(adb, root, runtime_dir, max_nodes=max_nodes, **self.node_options)
                     self.recruitment.stop_event = self.nodes.stop_event = stop
                     self.active = self.recruitment
+                    self._prepare_round()
                     logger.info('탐사 완주 후 다음 회차 시작: %d회차 (완주 %d/%d회, 패배 %d회)',
                                 self.attempt, self.cleared_rounds, self.target_clears, self.failed_rounds)
                     continue

@@ -2,12 +2,11 @@
 
 import logging
 import shutil
-import tempfile
 import threading
 import time
 from pathlib import Path
 
-from src.image_matcher import read_image
+from .debug import ExplorationEvidence
 from .observer import KnightObserver, RecruitmentObserver
 from .errors import RecognitionPending
 from .pause import ResumeExploration
@@ -38,9 +37,9 @@ class KnightRecruitmentBot:
         self.adb = adb_controller
         self.observer = observer or KnightObserver(resource_root)
         self.stop_event = threading.Event()
-        Path(runtime_dir).mkdir(parents=True, exist_ok=True)
-        self.runtime_dir = Path(tempfile.mkdtemp(prefix="chaos_recruitment_", dir=str(runtime_dir)))
-        self.screen_path = self.runtime_dir / "current.png"
+        self.runtime_dir = Path(runtime_dir) / "exploration"
+        self.diagnostic_files = set()
+        self.diagnostic_history = ExplorationEvidence()
         self.stats = {"phase": "준비", "status": "ready", "reason": "", "clicks": 0}
         self.sequence = 0
         self.hero_name = "그림자 로제"
@@ -72,18 +71,33 @@ class KnightRecruitmentBot:
 
     def _capture(self):
         self._check_stop()
-        if not self.adb.screenshot(str(self.screen_path)):
+        screen = self.adb.capture_frame()
+        if screen is None:
             raise RuntimeError("화면 캡처 실패 — 이전 화면으로 입력하지 않습니다.")
         self._check_stop()
-        screen = read_image(str(self.screen_path))
         self.observer.validate_screen(screen)
         self.last_screen = screen
+        self._remember_evidence(screen)
         return screen
+
+    def _remember_evidence(self, screen, state=None, label=None):
+        if not isinstance(getattr(self, 'diagnostic_history', None), ExplorationEvidence):
+            return
+        try:
+            self.diagnostic_history.remember(
+                screen, phase=self.stats.get('phase'), state=state,
+                pending=getattr(self, '_story_skip_confirmation_pending', False), label=label)
+        except Exception:
+            logger.warning('탐사 화면 이력 보관 실패', exc_info=True)
 
     def _record(self, label):
         trace = getattr(self, 'debug_recorder', None)
         if trace and label in ('failed', 'hero_missing_or_cost_exceeded'):
             trace.failure(self, label)
+        if not getattr(self, 'diagnostic_capture', False):
+            if label in ('before_input', 'before_scroll') and getattr(self, 'last_screen', None) is not None:
+                self._remember_evidence(self.last_screen, label=label)
+            return
         if self.screen_path.exists():
             self.sequence += 1
             shutil.copyfile(self.screen_path, self.runtime_dir / f"{self.sequence:02d}_{label}.png")
@@ -350,7 +364,7 @@ class KnightRecruitmentBot:
             self.stats.update(status="failed", reason=str(exc))
             self._record("failed")
             logger.exception("자동 탐사 중지: %s", exc)
-        logger.info("자동 탐사 결과: %s, %s (기록: %s)", self.stats["status"], self.stats["reason"], self.runtime_dir)
+        logger.info("자동 탐사 결과: %s, %s", self.stats["status"], self.stats["reason"])
         return self.get_stats()
 
 
