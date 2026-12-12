@@ -53,7 +53,7 @@ if __package__ in (None, ""):
     from src.json_macro_engine import JsonMacroEngine
     from src.penguin_bot import PenguinBot
     from src.event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
-    from src.release_checker import get_available_update, get_available_updates
+    from src.release_checker import ChannelResult, check_updates
     from src.update_dialog import UpdateConfirmationDialog
     from src.remote_script import RemoteScriptUpdater
     from src.secret_shop_bot import SecretShopBot
@@ -82,7 +82,7 @@ else:
     from .json_macro_engine import JsonMacroEngine
     from .penguin_bot import PenguinBot
     from .event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
-    from .release_checker import get_available_update, get_available_updates
+    from .release_checker import ChannelResult, check_updates
     from .update_dialog import UpdateConfirmationDialog
     from .remote_script import RemoteScriptUpdater
     from .secret_shop_bot import SecretShopBot
@@ -316,6 +316,7 @@ class SessionView:
         "connection_status",
         "release_info_frame",
         "version_badge",
+        "release_check_btn",
         "release_status_label",
         "release_link_btn",
         "prerelease_status_label",
@@ -511,6 +512,13 @@ class SessionView:
             style="StatusInline.TLabel",
         )
         self.release_status_label.pack(anchor="e")
+
+        self.release_check_btn = ttk.Button(
+            self.release_info_frame,
+            style="Secondary.TButton",
+            command=lambda: self.app._start_release_check(manual=True),
+        )
+        self.release_check_btn.pack(anchor="e", pady=(4, 0))
 
         self.release_link_btn = ttk.Button(
             self.release_info_frame,
@@ -1115,7 +1123,11 @@ class SessionView:
     def _sync_release_status(self):
         release = getattr(self.app, "release_info", None)
         prerelease = getattr(self.app, "prerelease_info", None)
-        if not getattr(self.app, "release_check_complete", False):
+        self.release_check_btn.configure(
+            text=i18n.tr("업데이트 확인"),
+            state="disabled" if self.app.release_check_running else "normal",
+        )
+        if not self.app.release_check_complete:
             self.release_status_label.configure(text=i18n.tr("릴리즈 확인 중..."))
             self.release_link_btn.pack_forget()
             self.prerelease_status_label.pack_forget()
@@ -1123,14 +1135,24 @@ class SessionView:
             return
 
         if not release:
-            self.release_status_label.configure(text=i18n.tr("최신 버전  v{version}", version=APP_VERSION))
+            if self.app.release_check_failed:
+                status = i18n.tr("업데이트 확인 실패")
+            elif self.app.prerelease_check_failed:
+                status = i18n.tr("정식 버전 최신")
+            else:
+                status = i18n.tr("최신 버전  v{version}", version=APP_VERSION)
+            self.release_status_label.configure(text=status)
             self.release_link_btn.pack_forget()
         else:
             self.release_status_label.configure(text=i18n.tr("새 버전 {version}", version=release.version))
             self.release_link_btn.configure(text=i18n.tr("업데이트 후 재시작"))
             self.release_link_btn.pack(anchor="e", pady=(8, 0))
 
-        if prerelease:
+        if self.app.prerelease_check_failed and not self.app.release_check_failed:
+            self.prerelease_status_label.configure(text=i18n.tr("프리릴리즈 확인 실패"))
+            self.prerelease_status_label.pack(anchor="e", pady=(6, 0))
+            self.prerelease_link_btn.pack_forget()
+        elif prerelease:
             self.prerelease_status_label.configure(
                 text=i18n.tr("프리릴리즈 {version}", version=prerelease.version)
             )
@@ -3559,8 +3581,9 @@ class SecretShopGUI:
         self.macro_definitions = [self._default_macro_definition()]
         self.release_info = None
         self.prerelease_info = None
-        self.release_prompted = False
-        self.prerelease_prompted = False
+        self.release_check_running = False
+        self.release_check_failed = False
+        self.prerelease_check_failed = False
         self.release_check_complete = False
         self._active_update_release = None
         self.window_icon_image = None
@@ -4018,7 +4041,18 @@ class SecretShopGUI:
         thread = threading.Thread(target=self._load_settings_update, daemon=True)
         thread.start()
 
-    def _start_release_check(self):
+    def _sync_release_sessions(self):
+        for session in self.sessions:
+            if getattr(session, "_ui_initialized", True):
+                session._sync_release_status()
+
+    def _start_release_check(self, manual=False):
+        if self.is_closing or self.release_check_running or self.update_in_progress:
+            return
+        self.release_check_running = True
+        self.release_check_complete = False
+        self._sync_release_sessions()
+        logger.info("업데이트 확인 시작 (%s, v%s)", "수동" if manual else "자동", APP_VERSION)
         thread = threading.Thread(target=self._load_release_update, daemon=True)
         thread.start()
 
@@ -4031,8 +4065,13 @@ class SecretShopGUI:
         self.root.after(0, lambda: self._apply_settings_update(config, source))
 
     def _load_release_update(self):
-        release, prerelease = get_available_updates()
-        self.root.after(0, lambda: self._apply_release_update(release, prerelease))
+        try:
+            stable, pre = check_updates()
+        except Exception:
+            logger.exception("업데이트 확인 중 예기치 않은 오류")
+            stable = pre = ChannelResult(failed=True)
+        if not self.is_closing:
+            self.root.after(0, self._apply_release_update, stable, pre)
 
     def _apply_settings_update(self, config, source):
         if self.is_closing:
@@ -4059,28 +4098,25 @@ class SecretShopGUI:
         version = config.get("script_version", config.get("config_version", "unknown"))
         logger.info("원격 스크립트 동기화 완료 (%s, 버전: %s)", source, version)
 
-    def _apply_release_update(self, release, prerelease=None):
+    def _apply_release_update(self, stable, pre):
         if self.is_closing:
             return
 
+        self.release_check_running = False
         self.release_check_complete = True
-        self.release_info = release
-        self.prerelease_info = prerelease
-        for session in self.sessions:
-            if getattr(session, "_ui_initialized", True):
-                session._sync_release_status()
+        self.release_check_failed = stable.failed
+        self.prerelease_check_failed = pre.failed
+        self.release_info = stable.update
+        self.prerelease_info = pre.update
+        self._sync_release_sessions()
 
-        if release:
-            logger.info("새 릴리즈를 확인했습니다: %s (%s)", release.version, release.url)
-        if prerelease:
-            logger.info("새 프리릴리즈를 확인했습니다: %s (%s)", prerelease.version, prerelease.url)
+        for channel, result in (("릴리즈", stable), ("프리릴리즈", pre)):
+            if not result.failed:
+                logger.info("%s 확인 완료: %s", channel, result.update.version if result.update else "새 버전 없음")
 
-        if release and not self.release_prompted:
-            self.release_prompted = True
-            self._request_app_update(release)
-        elif not release and prerelease and not self.prerelease_prompted:
-            self.prerelease_prompted = True
-            self._request_app_update(prerelease)
+        target = stable.update or pre.update
+        if target:
+            self._request_app_update(target)
 
     def _request_app_update(self, release=None):
         target_release = release if release is not None else getattr(self, "release_info", None)

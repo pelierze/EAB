@@ -1,9 +1,15 @@
 """
 Check whether a newer GitHub release or prerelease is available.
 """
+import errno
+import http.client
 import json
 import logging
 import re
+import socket
+import ssl
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Optional
@@ -152,19 +158,71 @@ def fetch_latest_prerelease(api_url: str = DEFAULT_RELEASES_LIST_API_URL) -> Opt
     return max(candidates, key=lambda rel: version_sort_key(rel.version))
 
 
+@dataclass(frozen=True)
+class ChannelResult:
+    update: Optional[ReleaseInfo] = None
+    failed: bool = False
+
+
+RETRY_DELAYS = (1, 2)
+
+
+def _is_transient(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (408, 500, 502, 503, 504) and not (error.headers or {}).get("Retry-After")
+    if isinstance(error, socket.gaierror):
+        return error.errno == socket.EAI_AGAIN
+    return isinstance(error, (TimeoutError, ConnectionError, http.client.IncompleteRead)) or (
+        isinstance(error, OSError) and error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH)
+    )
+
+
+def _check_channel(channel, fetch, api_url, current_version, stable_release=None):
+    attempts = len(RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            release = fetch(api_url)
+        except Exception as exc:
+            error = exc.reason if isinstance(exc, urllib.error.URLError) and not isinstance(
+                exc, urllib.error.HTTPError
+            ) else exc
+            retry = attempt < attempts and _is_transient(error)
+            code = getattr(error, "code", getattr(error, "errno", None))
+            if isinstance(error, ssl.SSLCertVerificationError):
+                code = getattr(error, "verify_code", code)
+            logger.warning(
+                "%s 업데이트 확인 실패 (앱 v%s, 시도 %d/%d, %s, code=%s): %s [%s]",
+                channel, current_version, attempt, attempts, type(error).__name__, code, error,
+                f"{RETRY_DELAYS[attempt - 1]}초 후 재시도" if retry else "확인 종료",
+            )
+            if not retry:
+                return ChannelResult(failed=True)
+            time.sleep(RETRY_DELAYS[attempt - 1])
+            continue
+        if attempt > 1:
+            logger.info("%s 업데이트 확인 재시도 성공 (시도 %d/%d)", channel, attempt, attempts)
+        if release is None or not is_newer_version(release.version, current_version):
+            return ChannelResult()
+        if stable_release and not is_newer_version(release.version, stable_release.version):
+            return ChannelResult()
+        return ChannelResult(update=release)
+
+
+def check_updates(
+    current_version: str = APP_VERSION,
+    release_api_url: str = DEFAULT_RELEASE_API_URL,
+    prerelease_api_url: str = DEFAULT_RELEASES_LIST_API_URL,
+) -> tuple[ChannelResult, ChannelResult]:
+    stable = _check_channel("릴리즈", fetch_latest_release, release_api_url, current_version)
+    pre = _check_channel("프리릴리즈", fetch_latest_prerelease, prerelease_api_url, current_version, stable.update)
+    return stable, pre
+
+
 def get_available_update(
     current_version: str = APP_VERSION,
     api_url: str = DEFAULT_RELEASE_API_URL,
 ) -> Optional[ReleaseInfo]:
-    try:
-        release = fetch_latest_release(api_url)
-    except Exception as exc:
-        logger.info("릴리즈 업데이트 확인을 건너뜁니다: %s", exc)
-        return None
-
-    if is_newer_version(release.version, current_version):
-        return release
-    return None
+    return _check_channel("릴리즈", fetch_latest_release, api_url, current_version).update
 
 
 def get_available_prerelease(
@@ -172,17 +230,7 @@ def get_available_prerelease(
     stable_release: Optional[ReleaseInfo] = None,
     api_url: str = DEFAULT_RELEASES_LIST_API_URL,
 ) -> Optional[ReleaseInfo]:
-    try:
-        prerelease = fetch_latest_prerelease(api_url)
-    except Exception as exc:
-        logger.info("프리릴리즈 업데이트 확인을 건너뜁니다: %s", exc)
-        return None
-
-    if prerelease is None or not is_newer_version(prerelease.version, current_version):
-        return None
-    if stable_release is not None and not is_newer_version(prerelease.version, stable_release.version):
-        return None
-    return prerelease
+    return _check_channel("프리릴리즈", fetch_latest_prerelease, api_url, current_version, stable_release).update
 
 
 def get_available_updates(
@@ -190,11 +238,5 @@ def get_available_updates(
     release_api_url: str = DEFAULT_RELEASE_API_URL,
     prerelease_api_url: str = DEFAULT_RELEASES_LIST_API_URL,
 ) -> tuple[Optional[ReleaseInfo], Optional[ReleaseInfo]]:
-    """Return (latest_stable_update, latest_prerelease_update)."""
-    stable = get_available_update(current_version=current_version, api_url=release_api_url)
-    prerelease = get_available_prerelease(
-        current_version=current_version,
-        stable_release=stable,
-        api_url=prerelease_api_url,
-    )
-    return stable, prerelease
+    stable, pre = check_updates(current_version, release_api_url, prerelease_api_url)
+    return stable.update, pre.update

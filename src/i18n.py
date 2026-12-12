@@ -223,6 +223,10 @@ _CATALOG: dict[str, dict[str, str]] = {
         "● 사용 중": "● In Use",
 
         # Release / Update Status
+        "업데이트 확인": "Check for updates",
+        "업데이트 확인 실패": "Update check failed",
+        "정식 버전 최신": "Stable is up to date",
+        "프리릴리즈 확인 실패": "Pre-release check failed",
         "릴리즈 확인 중...": "Checking for updates...",
         "최신 버전  v{version}": "Up to date  v{version}",
         "새 버전 {version}": "New version {version}",
