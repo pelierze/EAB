@@ -75,8 +75,8 @@ def optimizer_export(doc):
         kind, base = ops[0][:2]
         # Scanner files report the +15 projection even on unenhanced gear.
         maximum = number(base) * 5
-        item = {k: row[k] for k in ("code", "id", "g", "f", "op", "e", "l", "p", "storage") if k in row}
-        item.update(name="Unknown", type=slot, gear=SLOTS[slot], level=level,
+        item = {k: row[k] for k in ("code", "id", "g", "f", "op", "e", "l", "p") if k in row}
+        item.update(storage=bool(row.get("storage")), name="Unknown", type=slot, gear=SLOTS[slot], level=level,
                     rank=RANKS[grade - 1], set=SETS[row["f"]],
                     enhance=min(15, max(0, len(ops) - grade) * 3),
                     mainStatValue=maximum, main=dict(type=STATS[kind], value=value(kind, maximum)),
