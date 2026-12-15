@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 
 from .adb_controller import ADBController
-from .image_matcher import ImageMatcher, read_image
+from .image_matcher import ImageMatcher, detect_clipped_black_edge, read_image
 from .shop_purchase_observer import ShopPurchaseObserver
 from .shop_debug import ShopDebugRecorder, debug_timed, debug_run, debug_purchase
 
@@ -158,8 +158,16 @@ class SecretShopBot:
             "total_cost": 0,
             "start_time": None,
             "end_time": None,
-            "elapsed_time": 0
+            "elapsed_time": 0,
+            "max_refreshes": 0,
+            "estimated_remaining_seconds": None,
+            "estimated_finish_time": None,
         }
+        self._eta_log_interval = 600.0
+        self._last_eta_log_at = None
+        self._paused_total = 0.0
+        self._last_clipped_edge = None
+        self._clipped_edge_warned = False
         for item in self.item_definitions.values():
             stat_key = item.get("stat_key")
             if stat_key:
@@ -288,6 +296,63 @@ class SecretShopBot:
         logger.error("스크린샷 촬영 실패: %s", context)
         return False
 
+    def _note_clipped_screen(self, screen) -> Optional[str]:
+        edge = detect_clipped_black_edge(screen)
+        self._last_clipped_edge = edge
+        if edge and not self._clipped_edge_warned:
+            self._clipped_edge_warned = True
+            edge_labels = {"left": "왼쪽", "right": "오른쪽", "top": "위쪽", "bottom": "아래쪽"}
+            logger.warning(
+                "⚠️ 게임 화면 %s 가장자리가 검은색으로 잘려 캡처되었습니다. 게임 창이 모니터 화면 밖으로 벗어나 있거나 최소화되어 있으면 버튼 인식에 실패할 수 있습니다. 창 전체를 모니터 화면 안에 배치해 주세요.",
+                edge_labels.get(edge, edge),
+            )
+        return edge
+
+    @staticmethod
+    def _format_duration_ko(seconds: int) -> str:
+        seconds = max(0, int(seconds))
+        hours, rem = divmod(seconds, 3600)
+        minutes, secs = divmod(rem, 60)
+        if hours > 0:
+            return f"{hours}시간 {minutes}분" if minutes else f"{hours}시간"
+        if minutes > 0:
+            return f"{minutes}분"
+        return f"{secs}초"
+
+    def _update_eta(self, completed: int, max_refresh_count: int) -> None:
+        remaining = max(0, max_refresh_count - completed)
+        if remaining == 0:
+            self.stats["estimated_remaining_seconds"] = 0
+            self.stats["estimated_finish_time"] = None
+            return
+        if completed < 3 or not self.stats.get("start_time"):
+            return
+        active_elapsed = max(0.0, (time.time() - self.stats["start_time"]) - self._paused_total)
+        avg_cycle = active_elapsed / completed
+        if avg_cycle <= 0:
+            return
+        remaining_sec = int(round(avg_cycle * remaining))
+        finish_ts = time.time() + remaining_sec
+        self.stats["estimated_remaining_seconds"] = remaining_sec
+        self.stats["estimated_finish_time"] = finish_ts
+        now_mono = time.monotonic()
+        should_log = (
+            (self._last_eta_log_at is None and completed >= 5)
+            or (self._last_eta_log_at is not None and now_mono - self._last_eta_log_at >= self._eta_log_interval)
+        )
+        if should_log:
+            self._last_eta_log_at = now_mono
+            finish_str = time.strftime("%H:%M", time.localtime(finish_ts))
+            remaining_stones = remaining * 3
+            logger.info(
+                "⏱️ 예상 남은 시간: 약 %s (예상 완료: %s, 진행 %d/%d회, 남은 하늘석 약 %s개)",
+                self._format_duration_ko(remaining_sec),
+                finish_str,
+                completed,
+                max_refresh_count,
+                f"{remaining_stones:,}",
+            )
+
     def _reset_scroll_diagnostics(self):
         self.scroll_diagnostics = []
         self._pending_scroll_diagnostic = None
@@ -334,6 +399,13 @@ class SecretShopBot:
         """
         import time as time_module
         self._reset_scroll_diagnostics()
+        self._last_eta_log_at = None
+        self._paused_total = 0.0
+        self._last_clipped_edge = None
+        self._clipped_edge_warned = False
+        self.stats["max_refreshes"] = max_refresh_count
+        self.stats["estimated_remaining_seconds"] = None
+        self.stats["estimated_finish_time"] = None
         logger.info('최근 드래그 전후 화면은 오류 발생 시 보고서 폴더에 함께 저장합니다.')
         
         # 시작 시간 기록
@@ -352,11 +424,15 @@ class SecretShopBot:
             self.stats["total_refreshes"] = self.stats["completed_runs"]
             
             # 일시정지 상태 확인
-            while self.paused:
-                self._sleep(0.1, category='pause')  # 빠른 반응을 위해 0.1초로 감소
-                if self.user_action == 'stop':
-                    logger.info("⛔ 사용자가 중지를 선택했습니다.")
-                    return self._finish_stats()
+            if self.paused:
+                pause_started = time_module.monotonic()
+                while self.paused:
+                    self._sleep(0.1, category='pause')  # 빠른 반응을 위해 0.1초로 감소
+                    if self.user_action == 'stop':
+                        self._paused_total += time_module.monotonic() - pause_started
+                        logger.info("⛔ 사용자가 중지를 선택했습니다.")
+                        return self._finish_stats()
+                self._paused_total += time_module.monotonic() - pause_started
             
             if self._shop_debug is not None:
                 self._shop_debug.begin_cycle(refresh_num + 1, refresh_planned=refresh_num < max_refresh_count - 1)
@@ -378,9 +454,7 @@ class SecretShopBot:
                         pass
                     else:
                         # 구매 실패 (골드 부족 등) - 중지
-                        logger.error("⚠️ 구매 완료를 확인하지 못해 중지합니다. 상품 위치·수량과 실제 구매 결과를 확인하세요.")
-                        self.stats.update(status='failed', reason='구매 완료 확인 실패 (상품 위치·수량 또는 구매 결과 확인 필요)')
-                        return self._finish_stats()
+                        return self._fail_purchase_stop()
             
             # 첫 페이지 처리 완료 → 드래그하여 두 번째 페이지로 이동
             logger.debug("두 번째 페이지로 이동")
@@ -405,9 +479,7 @@ class SecretShopBot:
                         pass
                     else:
                         # 구매 실패 (골드 부족 등) - 중지
-                        logger.error("⚠️ 구매 완료를 확인하지 못해 중지합니다. 상품 위치·수량과 실제 구매 결과를 확인하세요.")
-                        self.stats.update(status='failed', reason='구매 완료 확인 실패 (상품 위치·수량 또는 구매 결과 확인 필요)')
-                        return self._finish_stats()
+                        return self._fail_purchase_stop()
             else:
                 logger.debug("두 번째 페이지에도 아이템 없음")
             
@@ -418,10 +490,11 @@ class SecretShopBot:
                     self._sleep(self._timing("after_refresh", 1.0))  # 리프레시 후 대기
                 else:
                     logger.error("Refresh recovery failed; stopping to avoid repeated scroll-only loops.")
-                    self.stats.update(status='failed', reason='상점 갱신 복구 실패')
+                    self._check_failure_clipping('상점 갱신 복구 실패')
                     return self._finish_stats()
             if self._shop_debug is not None:
                 self._shop_debug.end_cycle('completed')
+            self._update_eta(refresh_num + 1, max_refresh_count)
         
         self._finish_stats()
         
@@ -488,6 +561,22 @@ class SecretShopBot:
                 return True
             self._sleep(0.1 if self.paused else min(0.1, remaining), category='pause' if self.paused else 'wait')
         return False
+
+    def _check_failure_clipping(self, base_reason: str) -> None:
+        if not self._last_clipped_edge and getattr(self, 'screenshot_path', None):
+            screen = read_image(self.screenshot_path)
+            if screen is not None:
+                self._note_clipped_screen(screen)
+        reason = base_reason
+        if self._last_clipped_edge:
+            reason = f"{base_reason} (화면 가장자리 검은 영역 잘림 감지 — 창 위치·최소화 여부 확인 필요)"
+            logger.error("❌ 게임 창 일부가 화면 밖으로 벗어났거나 최소화되어 검은 영역이 감지되었습니다. 창 전체가 모니터 안에 보이도록 배치해 주세요.")
+        self.stats.update(status='failed', reason=reason)
+
+    def _fail_purchase_stop(self) -> Dict:
+        logger.error("⚠️ 구매 완료를 확인하지 못해 중지합니다. 상품 위치·수량과 실제 구매 결과를 확인하세요.")
+        self._check_failure_clipping('구매 완료 확인 실패 (상품 위치·수량 또는 구매 결과 확인 필요)')
+        return self._finish_stats()
 
     def _finish_stats(self) -> Dict:
         """종료 시각과 소요 시간을 기록하고 통계를 반환합니다."""
@@ -768,6 +857,7 @@ class SecretShopBot:
             if self._shop_debug is not None:
                 self._shop_debug.record('purchase_check', result=False, reason='screen_unreadable')
             return None
+        self._note_clipped_screen(screen)
         item = self.item_definitions.get(item_name, {})
         item_path = self._find_image_file(self.resource_dir / self.ITEMS_DIR,
                                           item.get("image", f"{item_name}.png"))

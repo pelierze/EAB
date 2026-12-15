@@ -111,7 +111,7 @@ class Win32CaptureBackend(CaptureBackend):
             return None
 
         if user32.IsIconic(self.hwnd):
-            logger.warning("Capture warning: Target window is minimized.")
+            logger.warning("Capture warning: Target window is minimized. Restore the window; minimized windows cannot be captured.")
             return None
 
         w_rect, c_rect, c_size = WindowFinder.get_rects(self.hwnd)

@@ -70,6 +70,53 @@ class WindowResizeTests(unittest.TestCase):
         with self.assertRaises(OSError):
             self.resizer.request(123)
 
+    def test_ensure_on_screen_repositions_clipped_and_restores_minimized_window(self):
+        self.api.MonitorFromWindow.return_value = 999
+        client_origin = [1400, 100]
+        outer_rect = [1392, 69, 2688, 828]
+
+        def client_to_screen(hwnd, ptr):
+            ptr._obj.x, ptr._obj.y = client_origin
+            return True
+
+        def outer(hwnd, ptr):
+            ptr._obj.left, ptr._obj.top, ptr._obj.right, ptr._obj.bottom = outer_rect
+            return True
+
+        def monitor_info(mon, ptr):
+            ptr._obj.rcMonitor.left, ptr._obj.rcMonitor.top = 0, 0
+            ptr._obj.rcMonitor.right, ptr._obj.rcMonitor.bottom = 1920, 1080
+            ptr._obj.rcWork.left, ptr._obj.rcWork.top = 0, 0
+            ptr._obj.rcWork.right, ptr._obj.rcWork.bottom = 1920, 1040
+            return True
+
+        self.size = (1280, 720)
+        self.api.ClientToScreen.side_effect = client_to_screen
+        self.api.GetWindowRect.side_effect = outer
+        self.api.GetMonitorInfoW.side_effect = monitor_info
+
+        # Off-screen right edge -> moved left so client right <= 1920
+        res = self.resizer.ensure_on_screen(123)
+        self.assertTrue(res['clipped'])
+        self.assertTrue(res['repositioned'])
+        self.assertFalse(res['still_clipped'])
+        # target_cx = 1920 - 1280 = 640; new_x = 1392 + (640 - 1400) = 632
+        self.api.SetWindowPos.assert_called_once_with(123, None, 632, 69, 0, 0, self.resizer.MOVE_FLAGS)
+
+        # Already inside monitor -> no SetWindowPos
+        self.api.SetWindowPos.reset_mock()
+        client_origin[:] = [100, 100]
+        outer_rect[:] = [92, 69, 1388, 828]
+        res_ok = self.resizer.ensure_on_screen(123)
+        self.assertFalse(res_ok['clipped'])
+        self.api.SetWindowPos.assert_not_called()
+
+        # Minimized -> restored via ShowWindow(..., 9)
+        self.api.IsIconic.side_effect = [True, False]
+        res_min = self.resizer.ensure_on_screen(123)
+        self.assertTrue(res_min['restored'])
+        self.api.ShowWindow.assert_called_once_with(123, 9)
+
 
 class WindowResizeGuiTests(unittest.TestCase):
     def setUp(self):

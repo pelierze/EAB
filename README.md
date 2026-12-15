@@ -41,7 +41,7 @@ EAB was previously named **SecretShopBot-E7**. The included compatibility launch
 3. Click **Refresh Windows**, choose the game under **Epic Seven Window**, and click **Connect**.
 4. Stop any running bot, then click **Resize to 1280×720** to match the expected game size. Use the game's normal windowed mode for this option.
 
-Keep the game window open and **not minimized** while the bot runs. If input does not work, use **Restart as Admin** when that button is available.
+Keep the game window open, **not minimized**, and **completely inside your monitor's display area** while the bot runs. If part of the game window extends off-screen, that area can capture as black and cause button detection to fail (covering it with another window is fine). If input does not work, use **Restart as Admin** when that button is available.
 
 STOVE captures are normalized to a 1280×720 reference size. Other window sizes may work, but differences in aspect ratio or UI layout can affect recognition.
 

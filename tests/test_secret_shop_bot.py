@@ -230,6 +230,37 @@ class SecretShopBotScrollTest(unittest.TestCase):
             "friendship_point_bought",
         )
 
+    def test_detect_clipped_black_edge_flags_partial_offscreen_only(self):
+        import numpy as np
+        from src.image_matcher import detect_clipped_black_edge
+
+        normal = np.full((720, 1280, 3), 80, dtype=np.uint8)
+        self.assertIsNone(detect_clipped_black_edge(normal))
+
+        all_black = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertIsNone(detect_clipped_black_edge(all_black))
+
+        clipped = normal.copy()
+        clipped[:, -120:] = 0
+        self.assertEqual(detect_clipped_black_edge(clipped), "right")
+
+    def test_update_eta_computes_remaining_time_and_logs_periodically(self):
+        bot = SecretShopBot(DummyADB())
+        bot.stats["start_time"] = 1000.0
+        bot._eta_log_interval = 600.0
+
+        with patch("src.secret_shop_bot.time.time", return_value=1025.0), \
+             patch("src.secret_shop_bot.time.monotonic", return_value=200.0), \
+             patch("src.secret_shop_bot.logger.info") as mock_info:
+            bot._update_eta(completed=5, max_refresh_count=20)
+
+        self.assertEqual(bot.stats["estimated_remaining_seconds"], 75)
+        self.assertEqual(bot.stats["estimated_finish_time"], 1100.0)
+        self.assertTrue(
+            any("예상 남은 시간" in call.args[0] for call in mock_info.call_args_list),
+            mock_info.call_args_list,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

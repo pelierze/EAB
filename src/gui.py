@@ -305,6 +305,8 @@ class SessionView:
         "mystic_efficiency_label",
         "friendship_title_label",
         "friendship_label",
+        "estimated_remaining_title_label",
+        "estimated_remaining_label",
     })
 
     _SESSION_UI_LAZY_ATTRS = frozenset({
@@ -925,6 +927,11 @@ class SessionView:
         self.friendship_label = ttk.Label(stats_grid, text="0", foreground="#1E88E5", font=("맑은 고딕", 10, "bold"))
         self.friendship_label.grid(row=0, column=7, sticky=tk.W, padx=5, pady=2)
 
+        self.estimated_remaining_title_label = ttk.Label(stats_grid, text="예상 남은 시간:")
+        self.estimated_remaining_title_label.grid(row=2, column=0, sticky=tk.W, padx=5, pady=2)
+        self.estimated_remaining_label = ttk.Label(stats_grid, text="-", foreground="#1E88E5", font=("맑은 고딕", 10, "bold"))
+        self.estimated_remaining_label.grid(row=2, column=1, columnspan=3, sticky=tk.W, padx=5, pady=2)
+
     def _toggle_log(self):
         self.frame.toggle_log()
         self.expand_log_btn.configure(text=i18n.tr('옵션 다시 보기' if self.frame.expanded else '로그 확대'))
@@ -1282,6 +1289,7 @@ class SessionView:
             self.sky_stone_title_label.config(text=i18n.tr("하늘석 사용량:"))
             self.bookmark_efficiency_title_label.config(text=i18n.tr("성약 획득량/하늘석:"))
             self.mystic_efficiency_title_label.config(text=i18n.tr("신비 획득량/하늘석:"))
+            self.estimated_remaining_title_label.config(text=i18n.tr("예상 남은 시간:"))
             if self._last_stats is not None:
                 self._update_stats(self._last_stats)
         elif tab_id == "penguin":
@@ -2641,6 +2649,8 @@ class SessionView:
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
                 return
+            if not self._ensure_stove_window_on_screen():
+                return
 
             try:
                 natural_refresh = self.natural_refresh_var.get()
@@ -2725,6 +2735,32 @@ class SessionView:
             self.bot_thread = threading.Thread(target=self._run_bot, args=(refresh_count, buy_count, natural_refresh), daemon=True)
             self.bot_thread.start()
 
+    def _ensure_stove_window_on_screen(self):
+        device = self.adb_controller
+        capture_backend = getattr(device, "capture_backend", None)
+        hwnd = getattr(capture_backend, "hwnd", None) if capture_backend is not None else None
+        if not hwnd:
+            return True
+        try:
+            result = WindowResizer().ensure_on_screen(hwnd)
+        except (OSError, ValueError) as exc:
+            logger.warning("STOVE 창 화면 영역 확인 실패: %s", exc)
+            return True
+        if result.get("restored"):
+            logger.info("최소화된 게임 창을 복원했습니다. (최소화 상태에서는 화면을 캡처할 수 없습니다.)")
+        if result.get("repositioned"):
+            logger.warning("⚠️ 게임 창 일부가 모니터 화면 밖으로 벗어나 있어 작업 영역 안으로 자동 이동했습니다.")
+        if result.get("minimized") or result.get("still_clipped"):
+            messagebox.showwarning(
+                i18n.tr("게임 창 위치 확인"),
+                i18n.tr(
+                    "게임 창이 최소화되어 있거나 모니터 화면 밖으로 벗어나 있어 정상 동작하지 않을 수 있습니다.\n"
+                    "최소화를 해제하고 게임 창 전체가 모니터 화면 안에 들어오도록 배치해 주세요."
+                ),
+            )
+            return False
+        return True
+
     def _confirm_shop_resolution(self):
         device = self.adb_controller
         capture_backend = getattr(device, "capture_backend", None)
@@ -2749,6 +2785,8 @@ class SessionView:
                 return
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+            if not self._ensure_stove_window_on_screen():
                 return
 
             try:
@@ -2840,6 +2878,8 @@ class SessionView:
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
                 return
+            if not self._ensure_stove_window_on_screen():
+                return
 
             self.was_stopped_by_user = False
             self._save_session_settings()
@@ -2878,6 +2918,8 @@ class SessionView:
                 return
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+            if not self._ensure_stove_window_on_screen():
                 return
             try:
                 hero_ids = []
@@ -3352,6 +3394,37 @@ class SessionView:
         else:
             self.elapsed_time_label.config(text="00:00:00")
 
+        est_sec = stats.get("estimated_remaining_seconds")
+        est_finish = stats.get("estimated_finish_time")
+        if est_sec is not None and est_sec > 0 and not stats.get("end_time"):
+            est_text = self._format_estimated_remaining(est_sec, est_finish)
+            self.estimated_remaining_label.config(text=est_text)
+        else:
+            self.estimated_remaining_label.config(text="-")
+
+    @staticmethod
+    def _format_estimated_remaining(seconds: int, finish_ts=None) -> str:
+        seconds = max(0, int(seconds))
+        hours, rem = divmod(seconds, 3600)
+        minutes, secs = divmod(rem, 60)
+        if i18n.get_language() == "en":
+            if hours > 0:
+                dur = f"~{hours}h {minutes}m" if minutes else f"~{hours}h"
+            elif minutes > 0:
+                dur = f"~{minutes}m"
+            else:
+                dur = f"~{secs}s"
+        else:
+            if hours > 0:
+                dur = f"약 {hours}시간 {minutes}분" if minutes else f"약 {hours}시간"
+            elif minutes > 0:
+                dur = f"약 {minutes}분"
+            else:
+                dur = f"약 {secs}초"
+        if finish_ts:
+            return f"{dur} ({time.strftime('%H:%M', time.localtime(finish_ts))})"
+        return dur
+
 
     def _update_penguin_stats(self, stats):
         self.penguin_cycle_label.config(text=str(stats.get("cycles_completed", 0)))
@@ -3471,6 +3544,8 @@ class SessionView:
         with log_session(self.name):
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+            if not self._ensure_stove_window_on_screen():
                 return
             if self.is_running:
                 messagebox.showwarning(i18n.tr("경고"), i18n.tr("봇이 실행 중일 때는 테스트할 수 없습니다."))

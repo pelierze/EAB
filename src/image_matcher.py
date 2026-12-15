@@ -34,6 +34,24 @@ def matching_failure_guidance(score: float) -> str:
     )
 
 
+def detect_clipped_black_edge(image, strip_px: int = 60) -> Optional[str]:
+    """Detect pure-black edge strips caused by an off-screen clipped window."""
+    if image is None or getattr(image, "ndim", 0) != 3 or min(image.shape[:2]) < strip_px * 2:
+        return None
+    if float(image.mean()) < 12.0:
+        return None
+    edges = (
+        ("right", image[:, -strip_px:]),
+        ("left", image[:, :strip_px]),
+        ("bottom", image[-strip_px:, :]),
+        ("top", image[:strip_px, :]),
+    )
+    for side, strip in edges:
+        if int(strip.max()) == 0:
+            return side
+    return None
+
+
 def read_image(path: str, flags: int = cv2.IMREAD_COLOR):
     """Read an image from paths that may contain non-ASCII characters."""
     try:

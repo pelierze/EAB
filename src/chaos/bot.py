@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+from src.image_matcher import detect_clipped_black_edge
 from .debug import ExplorationEvidence
 from .observer import KnightObserver, RecruitmentObserver
 from .errors import RecognitionPending
@@ -76,9 +77,22 @@ class KnightRecruitmentBot:
             raise RuntimeError("화면 캡처 실패 — 이전 화면으로 입력하지 않습니다.")
         self._check_stop()
         self.observer.validate_screen(screen)
+        self._check_clipped_edge(screen)
         self.last_screen = screen
         self._remember_evidence(screen)
         return screen
+
+    def _check_clipped_edge(self, screen):
+        edge = detect_clipped_black_edge(screen)
+        if edge and not getattr(self, '_clipped_edge_warned', False):
+            self._clipped_edge_warned = True
+            edge_labels = {'left': '왼쪽', 'right': '오른쪽', 'top': '위쪽', 'bottom': '아래쪽'}
+            logger.warning(
+                '⚠️ 게임 화면 %s 가장자리가 검은색으로 잘려 캡처되었습니다. 게임 창이 모니터 화면 밖으로 벗어나 있거나 최소화되어 있으면 정상 동작하지 않습니다. 창 전체를 모니터 화면 안에 배치해 주세요.',
+                edge_labels.get(edge, edge),
+            )
+        elif not edge:
+            self._clipped_edge_warned = False
 
     def _remember_evidence(self, screen, state=None, label=None):
         if not isinstance(getattr(self, 'diagnostic_history', None), ExplorationEvidence):

@@ -273,6 +273,9 @@ _CATALOG: dict[str, dict[str, str]] = {
         # Secret Shop Settings
         "해상도 불일치": "Resolution Mismatch",
         "현재 감지된 해상도는 {w}×{h}입니다.\n권장 해상도 1280×720과 달라 비밀상점 자동화가 오작동할 수 있습니다.": "Detected resolution: {w}×{h}.\nSecret Shop automation may work incorrectly outside the recommended 1280×720 resolution.",
+        "게임 창 위치 확인": "Check Game Window Position",
+        "게임 창이 최소화되어 있거나 모니터 화면 밖으로 벗어나 있어 정상 동작하지 않을 수 있습니다.\n최소화를 해제하고 게임 창 전체가 모니터 화면 안에 들어오도록 배치해 주세요.": "The game window is minimized or extends outside the monitor display area, which may prevent normal operation.\nPlease restore the window and keep the entire game screen inside your monitor.",
+        "예상 남은 시간:": "Est. Remaining:",
         "취소": "Cancel",
         "계속하기": "Continue",
         "매크로 설정": "Macro Settings",
