@@ -70,3 +70,10 @@ images/raws/
 /test_image_match.py
 /tools/audit_exploration_images.py
 /tools/run_gui_preview.sh
+
+# Private gear service and offline analysis (keep out of public source releases)
+/gear_private/
+/tools/gear_offline.py
+/tools/gear_verify.py
+/tests/test_gear_offline.py
+/gears/

@@ -47,6 +47,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
+        'gear_private', 'gear_offline', 'tools.gear_offline', 'tools.gear_verify',
         'src.core.process_guard',
         'pure-python-adb',
         'pytest',
