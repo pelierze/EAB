@@ -260,29 +260,25 @@ ERRORS = {
 }
 
 
-class GearLists:
+class GearList:
     def __init__(self, parent):
-        self.tabs = ttk.Notebook(parent)
-        self.tables = []
-        for _ in range(2):
-            page = ttk.Frame(self.tabs)
-            self.tabs.add(page)
-            table = ttk.Treeview(page, columns=("id", "gear", "set", "level", "enhance", "main", "owner"),
-                                 show="headings", height=6, selectmode="browse")
-            scroll = ttk.Scrollbar(page, command=table.yview)
-            table.configure(yscrollcommand=scroll.set)
-            scroll.pack(side="right", fill="y")
-            table.pack(fill="both", expand=True)
-            for key, width in zip(table["columns"], (105, 90, 115, 55, 55, 200, 190)):
-                table.column(key, width=width, minwidth=40, anchor="center")
-            self.tables.append(table)
+        self.frame = ttk.Frame(parent)
+        self.summary = ttk.Label(self.frame)
+        self.summary.pack(anchor="w", pady=(0, 4))
+        columns = ("id", "gear", "set", "level", "enhance", "main", "owner", "storage")
+        self.table = ttk.Treeview(self.frame, columns=columns, show="headings", height=6, selectmode="browse")
+        scroll = ttk.Scrollbar(self.frame, command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.table.pack(fill="both", expand=True)
+        for key, width in zip(columns, (105, 90, 115, 55, 65, 200, 190, 75)):
+            self.table.column(key, width=width, minwidth=40, anchor="center")
         self.result = None
 
     def clear(self):
-        self.tabs.pack_forget()
+        self.frame.pack_forget()
         self.result = None
-        for table in self.tables:
-            table.delete(*table.get_children())
+        self.table.delete(*self.table.get_children())
 
     def show(self, export, included):
         self.clear()
@@ -293,10 +289,9 @@ class GearLists:
                   for h in heroes}
         headings = (tr("장비 ID", "Item ID"), tr("부위", "Slot"), tr("세트", "Set"),
                     tr("레벨", "Level"), tr("강화", "Enhance"), tr("주옵션 (+15)", "Main (+15)"),
-                    tr("착용 상태", "Equipped by"))
-        for table in self.tables:
-            for key, title in zip(table["columns"], headings):
-                table.heading(key, text=title)
+                    tr("착용 상태", "Equipped by"), tr("창고", "Storage"))
+        for key, title in zip(self.table["columns"], headings):
+            self.table.heading(key, text=title)
         slots = {"Weapon": "무기", "Helmet": "투구", "Armor": "갑옷",
                  "Necklace": "목걸이", "Ring": "반지", "Boots": "신발"}
         stats = {"Attack": "공격력", "Defense": "방어력", "Health": "생명력", "Speed": "속도",
@@ -307,10 +302,12 @@ class GearLists:
                 "Penetration": "관통", "Rage": "분노", "Resist": "저항", "Revenge": "복수",
                 "Injury": "상처", "Speed": "속도", "Lifesteal": "흡혈", "Protection": "수호",
                 "Torrent": "격류", "Defense": "방어"}
+        warehouse = 0
         for item in export["items"]:
-            stored = bool(item.get("storage"))
+            stored = item.get("storage", False)
             owner = item["ingameEquippedId"]
             if stored:
+                warehouse += 1
                 state = tr("꺼낸 후 착용", "Withdraw first")
             elif owner == "undefined":
                 state = tr("미착용", "Unequipped")
@@ -322,16 +319,14 @@ class GearLists:
             stat = tr(stats.get(stat, stat), stat)
             slot = item["gear"]
             set_name = item["set"].removesuffix("Set")
-            self.tables[stored].insert("", "end", values=(
+            self.table.insert("", "end", values=(
                 item["id"], tr(slots.get(slot, slot), slot), tr(sets.get(set_name, set_name), set_name),
-                item["level"], f"+{item['enhance']}", f"{stat} {main['value']:g}{suffix}", state))
-        bag, warehouse = (len(table.get_children()) for table in self.tables)
-        self.tabs.tab(0, text=tr("보관함", "Inventory") + f" ({bag})")
+                item["level"], f"+{item['enhance']}", f"{stat} {main['value']:g}{suffix}", state,
+                "☑" if stored else "☐"))
         count = str(warehouse) if included else tr("미수집", "Not collected")
-        self.tabs.tab(1, text=tr("창고", "Storage") + f" ({count})",
-                      state="normal" if included else "disabled")
-        self.tabs.select(0 if bag or not included else 1)
-        self.tabs.pack(fill="both", expand=True, pady=(12, 0))
+        self.summary.configure(text=tr("보관함 ({}) · 창고 ({})", "Inventory ({}) · Storage ({})").format(
+            len(export["items"]) - warehouse, count))
+        self.frame.pack(fill="both", expand=True, pady=(12, 0))
 
 
 class GearTab:
@@ -385,15 +380,13 @@ class GearTab:
         folder = ttk.Button(bar, command=self.open_folder)
         folder.pack(side="right")
         self.labels.extend([(self.cancel, "취소", "Cancel"), (folder, "저장 폴더 열기", "Open gears folder")])
-        self.lists = GearLists(self.panel)
+        self.gear_list = GearList(self.panel)
         self.translate()
         self.idle()
 
     def translate(self):
-        if self.lists.result:
-            selected = self.lists.tabs.index("current")
-            self.lists.show(*self.lists.result)
-            self.lists.tabs.select(selected)
+        if self.gear_list.result:
+            self.gear_list.show(*self.gear_list.result)
         self.title = tr("장비 관리", "Gear management")
         self.app.notebook.tab(self.panel, text=self.title)
         for widget, ko, en in self.labels:
@@ -447,7 +440,7 @@ class GearTab:
             if not messagebox.askokcancel(self.title, tr("게임을 재실행합니다. 진행 중인 전투가 중단될 수 있습니다.",
                                                          "Restarting the game may interrupt a battle."), parent=self.panel):
                 return
-        self.lists.clear()
+        self.gear_list.clear()
         self.stop.clear()
         self.cancelled.clear()
         self.progress.configure(value=0)
@@ -506,7 +499,7 @@ class GearTab:
             elif key == "result":
                 self.progress.configure(value=100)
                 export, included, missing_items, missing_heroes, filename = value
-                self.lists.show(export, included)
+                self.gear_list.show(export, included)
                 self.status.set(tr("장비 {}개 · 영웅 {}명 저장   (미확인 장비 {}개 · 영웅 {}명 제외)\ngears/{}",
                                    "Saved {} items and {} heroes. Skipped {} unknown items and {} heroes.\ngears/{}").format(
                     len(export["items"]), len(export["heroes"]), missing_items, missing_heroes, filename))
