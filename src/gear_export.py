@@ -1,4 +1,5 @@
 """User-initiated EAB export for a single BlueStacks instance."""
+from collections import Counter
 import csv
 import ctypes
 import io
@@ -223,7 +224,7 @@ def collect(controller, options, stop, cancelled, post):
                 except OSError:
                     raise Incomplete("save") from None
                 items, heroes = export["items"], export["heroes"]
-                post("result", (len(items), len(heroes), len(result["data"]) - len(items),
+                post("result", (export, storage, len(result["data"]) - len(items),
                                 len(result["units"][0]) - len(heroes), path.name))
     except Incomplete as exc:
         post(str(exc), None)
@@ -257,6 +258,80 @@ ERRORS = {
     "mixed": ("서로 맞지 않는 데이터입니다. 한 계정으로 다시 시도하세요.", "Inconsistent records. Retry with one account."),
     "failure": ("장비 추출에 실패했습니다. 블루스택 연결과 Windows 권한을 확인하세요.", "Export failed. Check BlueStacks and Windows permissions."),
 }
+
+
+class GearLists:
+    def __init__(self, parent):
+        self.tabs = ttk.Notebook(parent)
+        self.tables = []
+        for _ in range(2):
+            page = ttk.Frame(self.tabs)
+            self.tabs.add(page)
+            table = ttk.Treeview(page, columns=("id", "gear", "set", "level", "enhance", "main", "owner"),
+                                 show="headings", height=6, selectmode="browse")
+            scroll = ttk.Scrollbar(page, command=table.yview)
+            table.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right", fill="y")
+            table.pack(fill="both", expand=True)
+            for key, width in zip(table["columns"], (105, 90, 115, 55, 55, 200, 190)):
+                table.column(key, width=width, minwidth=40, anchor="center")
+            self.tables.append(table)
+        self.result = None
+
+    def clear(self):
+        self.tabs.pack_forget()
+        self.result = None
+        for table in self.tables:
+            table.delete(*table.get_children())
+
+    def show(self, export, included):
+        self.clear()
+        self.result = export, included
+        heroes = export["heroes"]
+        counts = Counter(h["code"] for h in heroes)
+        owners = {str(h["id"]): (f"{h['name']} (ID {h['id']})" if counts[h["code"]] > 1 else h["name"])
+                  for h in heroes}
+        headings = (tr("장비 ID", "Item ID"), tr("부위", "Slot"), tr("세트", "Set"),
+                    tr("레벨", "Level"), tr("강화", "Enhance"), tr("주옵션 (+15)", "Main (+15)"),
+                    tr("착용 상태", "Equipped by"))
+        for table in self.tables:
+            for key, title in zip(table["columns"], headings):
+                table.heading(key, text=title)
+        slots = {"Weapon": "무기", "Helmet": "투구", "Armor": "갑옷",
+                 "Necklace": "목걸이", "Ring": "반지", "Boots": "신발"}
+        stats = {"Attack": "공격력", "Defense": "방어력", "Health": "생명력", "Speed": "속도",
+                 "CriticalHitChance": "치명확률", "CriticalHitDamage": "치명피해",
+                 "EffectResistance": "효과저항", "Effectiveness": "효과적중"}
+        sets = {"Hit": "적중", "Attack": "공격", "Unity": "협공", "Counter": "반격",
+                "Destruction": "파멸", "Critical": "치명", "Immunity": "면역", "Health": "생명",
+                "Penetration": "관통", "Rage": "분노", "Resist": "저항", "Revenge": "복수",
+                "Injury": "상처", "Speed": "속도", "Lifesteal": "흡혈", "Protection": "수호",
+                "Torrent": "격류", "Defense": "방어"}
+        for item in export["items"]:
+            stored = bool(item.get("storage"))
+            owner = item["ingameEquippedId"]
+            if stored:
+                state = tr("꺼낸 후 착용", "Withdraw first")
+            elif owner == "undefined":
+                state = tr("미착용", "Unequipped")
+            else:
+                state = owners.get(owner, tr("미확인", "Unknown") + f" (ID {owner})")
+            main = item["main"]
+            stat = main["type"].removesuffix("Percent")
+            suffix = "%" if stat != main["type"] else ""
+            stat = tr(stats.get(stat, stat), stat)
+            slot = item["gear"]
+            set_name = item["set"].removesuffix("Set")
+            self.tables[stored].insert("", "end", values=(
+                item["id"], tr(slots.get(slot, slot), slot), tr(sets.get(set_name, set_name), set_name),
+                item["level"], f"+{item['enhance']}", f"{stat} {main['value']:g}{suffix}", state))
+        bag, warehouse = (len(table.get_children()) for table in self.tables)
+        self.tabs.tab(0, text=tr("보관함", "Inventory") + f" ({bag})")
+        count = str(warehouse) if included else tr("미수집", "Not collected")
+        self.tabs.tab(1, text=tr("창고", "Storage") + f" ({count})",
+                      state="normal" if included else "disabled")
+        self.tabs.select(0 if bag or not included else 1)
+        self.tabs.pack(fill="both", expand=True, pady=(12, 0))
 
 
 class GearTab:
@@ -310,10 +385,15 @@ class GearTab:
         folder = ttk.Button(bar, command=self.open_folder)
         folder.pack(side="right")
         self.labels.extend([(self.cancel, "취소", "Cancel"), (folder, "저장 폴더 열기", "Open gears folder")])
+        self.lists = GearLists(self.panel)
         self.translate()
         self.idle()
 
     def translate(self):
+        if self.lists.result:
+            selected = self.lists.tabs.index("current")
+            self.lists.show(*self.lists.result)
+            self.lists.tabs.select(selected)
         self.title = tr("장비 관리", "Gear management")
         self.app.notebook.tab(self.panel, text=self.title)
         for widget, ko, en in self.labels:
@@ -367,6 +447,7 @@ class GearTab:
             if not messagebox.askokcancel(self.title, tr("게임을 재실행합니다. 진행 중인 전투가 중단될 수 있습니다.",
                                                          "Restarting the game may interrupt a battle."), parent=self.panel):
                 return
+        self.lists.clear()
         self.stop.clear()
         self.cancelled.clear()
         self.progress.configure(value=0)
@@ -424,8 +505,11 @@ class GearTab:
                 self.status.set(tr("OCI에서 해석 중입니다.", "Decoding on OCI."))
             elif key == "result":
                 self.progress.configure(value=100)
+                export, included, missing_items, missing_heroes, filename = value
+                self.lists.show(export, included)
                 self.status.set(tr("장비 {}개 · 영웅 {}명 저장   (미확인 장비 {}개 · 영웅 {}명 제외)\ngears/{}",
-                                   "Saved {} items and {} heroes. Skipped {} unknown items and {} heroes.\ngears/{}").format(*value))
+                                   "Saved {} items and {} heroes. Skipped {} unknown items and {} heroes.\ngears/{}").format(
+                    len(export["items"]), len(export["heroes"]), missing_items, missing_heroes, filename))
             else:
                 text = tr(*ERRORS.get(key, ERRORS["failure"]))
                 self.status.set(text)
