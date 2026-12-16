@@ -906,6 +906,36 @@ class SecretShopBot:
             logger.warning("구입 버튼 관측 실패", exc_info=True)
             return None
 
+    def _is_dimmed_or_loading_screen(self, screen) -> bool:
+        """Detect a dimmed loading/overlay screen (e.g., server spinner) where buttons are darkened."""
+        return screen is not None and float(screen.mean()) < 26.0
+
+    def _wait_for_loading_screen_to_clear(self) -> bool:
+        """Wait briefly for a dimmed server-loading screen to return to normal brightness."""
+        if not getattr(self, 'screenshot_path', None) or self.user_action == 'stop':
+            return False
+        screen = read_image(self.screenshot_path)
+        if not self._is_dimmed_or_loading_screen(screen):
+            return False
+        max_wait = max(0.0, float(self.timings.get("loading_wait_seconds", 15.0)))
+        if max_wait <= 0:
+            return False
+        interval = max(0.2, self._timing("loading_poll_interval", 1.0))
+        logger.info("⏳ 게임 서버 로딩 또는 어두운 화면이 감지되어 해제를 대기합니다...")
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline:
+            if self.user_action == 'stop':
+                return False
+            self._sleep(interval)
+            if not self._capture_screenshot("로딩 해제 대기"):
+                continue
+            screen = read_image(self.screenshot_path)
+            if not self._is_dimmed_or_loading_screen(screen):
+                logger.info("✅ 로딩 화면이 해제되어 상점 갱신을 다시 시도합니다.")
+                return True
+        logger.warning("⚠️ 로딩 대기 시간(%.0f초)이 지나도 어두운 화면이 유지됩니다.", max_wait)
+        return False
+
     def _confirm_delayed_refresh_dialog(self) -> bool:
         """Handle a refresh confirmation popup that appeared late after a prior tap."""
         if getattr(self, 'user_action', None) == 'stop' or not getattr(self, 'screenshot_path', None):
@@ -930,12 +960,16 @@ class SecretShopBot:
             return False
         
         # 1단계: 갱신 버튼 찾기 및 클릭 (팝업 전환/애니메이션 프레임 대비 재시도)
-        if self._click_button_with_retry(
+        refresh_clicked = self._click_button_with_retry(
             "refresh",
             attempts=int(self.timings.get("refresh_button_attempts", 3)),
             initial_delay=0.0,
             retry_interval=self._timing("refresh_button_retry_interval", 0.4),
-        ):
+        )
+        if not refresh_clicked and self._wait_for_loading_screen_to_clear():
+            refresh_clicked = self._click_button("refresh")
+
+        if refresh_clicked:
             # 2단계: 확인 버튼이 실제로 뜰 때까지 잠시 재시도
             if self._click_button_with_retry(
                 "refresh_confirm",

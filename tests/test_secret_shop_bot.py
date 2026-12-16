@@ -278,6 +278,22 @@ class SecretShopBotScrollTest(unittest.TestCase):
         confirm_mock.assert_called_once()
         scroll_mock.assert_not_called()
 
+    def test_refresh_shop_waits_for_dimmed_loading_screen_to_clear(self):
+        import numpy as np
+        bot = SecretShopBot(DummyADB())
+        bot._sleep = lambda *args, **kwargs: None
+
+        dimmed = np.full((720, 1280, 3), 16, dtype=np.uint8)
+        bright = np.full((720, 1280, 3), 55, dtype=np.uint8)
+        with patch.object(bot, "_click_button", side_effect=[False, False, False, True, True]) as click_mock, \
+             patch.object(bot, "_capture_screenshot", return_value=True), \
+             patch("src.secret_shop_bot.read_image", side_effect=[dimmed, dimmed, bright]):
+            self.assertTrue(bot._refresh_shop())
+        self.assertEqual(
+            [c.args[0] for c in click_mock.call_args_list],
+            ["refresh", "refresh", "refresh", "refresh", "refresh_confirm"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

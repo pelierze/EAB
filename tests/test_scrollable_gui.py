@@ -241,6 +241,7 @@ class SmallWindowTest(unittest.TestCase):
         self.assertGreaterEqual(frame.log.winfo_height(), 95)
 
     def test_github_button_with_icon_and_shop_resume_flow(self):
+        self.assertFalse(hasattr(self.app, 'gear_tab'))
         self.assertIs(self.app.github_button.master, self.app.header_actions)
         self.assertIsNotNone(self.app.github_icon_image)
         self.assertEqual(self.app.github_button.cget('text'), 'GitHub')
