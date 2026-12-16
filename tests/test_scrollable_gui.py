@@ -240,5 +240,26 @@ class SmallWindowTest(unittest.TestCase):
         self.assertGreaterEqual(frame.options.winfo_height(), 95)
         self.assertGreaterEqual(frame.log.winfo_height(), 95)
 
+    def test_github_button_with_icon_and_shop_resume_flow(self):
+        self.assertIs(self.app.github_button.master, self.app.header_actions)
+        self.assertIsNotNone(self.app.github_icon_image)
+        self.assertEqual(self.app.github_button.cget('text'), 'GitHub')
+        with patch('src.gui.webbrowser.open', return_value=True) as open_mock:
+            self.app._open_github_page()
+        open_mock.assert_called_once_with('https://github.com/pelierze/EAB')
+
+        session = self.session
+        session.adb_controller = object()
+        session._record_shop_resume_state(100, 1, False, {'status': 'failed', 'completed_runs': 17})
+        session._update_continue_shop_button(running=False)
+        self.assertEqual(str(session.continue_shop_btn.cget('state')), 'normal')
+        self.assertIn('83', session.continue_shop_btn.cget('text'))
+
+        with patch.object(session, '_start_bot') as start_mock:
+            session._continue_shop_bot()
+        self.assertEqual(session.refresh_count_entry.get(), '83')
+        self.assertEqual(session.sky_stone_budget_entry.get(), '249')
+        start_mock.assert_called_once()
+
 
 if __name__ == '__main__': unittest.main()

@@ -906,6 +906,16 @@ class SecretShopBot:
             logger.warning("구입 버튼 관측 실패", exc_info=True)
             return None
 
+    def _confirm_delayed_refresh_dialog(self) -> bool:
+        """Handle a refresh confirmation popup that appeared late after a prior tap."""
+        if getattr(self, 'user_action', None) == 'stop' or not getattr(self, 'screenshot_path', None):
+            return False
+        if self._click_button("refresh_confirm"):
+            logger.info("✅ 지연된 갱신 확인 팝업 처리로 상점 갱신 성공")
+            self._sleep(self._timing("after_refresh", 0.8))
+            return True
+        return False
+
     def _refresh_shop(self) -> bool:
         """상점 리프레시 (갱신 -> 확인 2단계 프로세스)
         
@@ -919,8 +929,13 @@ class SecretShopBot:
             logger.debug("중지 요청으로 갱신 건너뜀")
             return False
         
-        # 1단계: 갱신 버튼 찾기 및 클릭
-        if self._click_button("refresh"):
+        # 1단계: 갱신 버튼 찾기 및 클릭 (팝업 전환/애니메이션 프레임 대비 재시도)
+        if self._click_button_with_retry(
+            "refresh",
+            attempts=int(self.timings.get("refresh_button_attempts", 3)),
+            initial_delay=0.0,
+            retry_interval=self._timing("refresh_button_retry_interval", 0.4),
+        ):
             # 2단계: 확인 버튼이 실제로 뜰 때까지 잠시 재시도
             if self._click_button_with_retry(
                 "refresh_confirm",
@@ -936,6 +951,8 @@ class SecretShopBot:
                 if self.user_action != 'stop':
                     logger.warning("⚠️  갱신 확인 버튼을 찾을 수 없음")
                 return False
+        elif self._confirm_delayed_refresh_dialog():
+            return True
         else:
             # 중지 요청이면 로그 생략
             if self.user_action != 'stop':
@@ -959,6 +976,9 @@ class SecretShopBot:
 
         if self.user_action == "stop":
             return False
+
+        if self._confirm_delayed_refresh_dialog():
+            return True
 
         recovery_attempts = max(0, int(getattr(self, "refresh_recovery_attempts", 1)))
         for attempt in range(recovery_attempts):

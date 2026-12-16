@@ -261,6 +261,23 @@ class SecretShopBotScrollTest(unittest.TestCase):
             mock_info.call_args_list,
         )
 
+    def test_refresh_shop_retries_animation_frame_and_confirms_delayed_dialog(self):
+        bot = SecretShopBot(DummyADB())
+        bot._sleep = lambda *args, **kwargs: None
+
+        # Case 1: refresh button temporarily obscured by animation frame, succeeds on retry
+        with patch.object(bot, "_click_button", side_effect=[False, True, True]) as click_mock:
+            self.assertTrue(bot._refresh_shop())
+        self.assertEqual([c.args[0] for c in click_mock.call_args_list], ["refresh", "refresh", "refresh_confirm"])
+
+        # Case 2: delayed refresh_confirm appears during recovery before scroll reset
+        with patch.object(bot, "_refresh_shop", return_value=False), \
+             patch.object(bot, "_confirm_delayed_refresh_dialog", return_value=True) as confirm_mock, \
+             patch.object(bot, "_scroll_up") as scroll_mock:
+            self.assertTrue(bot._refresh_shop_with_recovery())
+        confirm_mock.assert_called_once()
+        scroll_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

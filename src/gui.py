@@ -102,6 +102,38 @@ from src.log_retention import BotLogHandler, CleanupResult, cleanup_logs, trim_r
 logger = logging.getLogger(__name__)
 LOG_SESSION = contextvars.ContextVar("log_session", default="App")
 SUPPORT_URL = "https://buymeacoffee.com/pelierze"
+GITHUB_URL = "https://github.com/pelierze/EAB"
+
+
+def create_github_icon_image(size: int = 16):
+    """Render a crisp white GitHub mark icon in memory for the header button."""
+    try:
+        from PIL import ImageDraw
+        scale = 4
+        canvas = size * scale
+        img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        # Outer circular badge
+        margin = 2
+        draw.ellipse((margin, margin, canvas - margin, canvas - margin), fill=(255, 255, 255, 255))
+        # Dark silhouette cutout of Octocat head + ears + body (creates negative-space mark)
+        bg = (36, 41, 47, 255)
+        cx = canvas // 2
+        # Ears
+        draw.polygon([(cx - 16, 15), (cx - 19, 28), (cx - 8, 22)], fill=bg)
+        draw.polygon([(cx + 16, 15), (cx + 19, 28), (cx + 8, 22)], fill=bg)
+        # Head
+        draw.ellipse((cx - 18, 18, cx + 18, 43), fill=bg)
+        # Neck / body connecting to bottom edge
+        draw.chord((cx - 10, 38, cx + 10, canvas + 6), start=180, end=360, fill=bg)
+        draw.rectangle((cx - 9, 44, cx + 9, canvas - 2), fill=bg)
+        # Subtle tail curve on left
+        draw.arc((cx - 22, 42, cx - 6, 56), start=160, end=290, fill=bg, width=3)
+        resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
+        resized = img.resize((size, size), resampling)
+        return ImageTk.PhotoImage(resized)
+    except Exception:
+        return None
 
 
 def get_resource_root() -> Path:
@@ -283,6 +315,7 @@ class SessionView:
         "macro_select_label",
         "macro_combo",
         "start_btn",
+        "continue_shop_btn",
         "pause_btn",
         "resume_btn",
         "stop_btn",
@@ -866,6 +899,14 @@ class SessionView:
         self.start_btn = ttk.Button(control_frame, text="▶ 시작", command=self._start_bot, state=tk.DISABLED)
         self.start_btn.pack(side=tk.LEFT, padx=5)
 
+        self.continue_shop_btn = ttk.Button(
+            control_frame,
+            text="▶ 이어하기",
+            command=self._continue_shop_bot,
+            state=tk.DISABLED,
+        )
+        self.continue_shop_btn.pack(side=tk.LEFT, padx=5)
+
         self.pause_btn = ttk.Button(control_frame, text="⏸ 일시정지", command=self._pause_bot, state=tk.DISABLED)
         self.pause_btn.pack(side=tk.LEFT, padx=5)
 
@@ -1273,6 +1314,7 @@ class SessionView:
             self.refresh_macro_combo()
             self._update_macro_dependent_controls()
             self.start_btn.config(text=i18n.tr("▶ 시작"))
+            self._update_continue_shop_button()
             self.pause_btn.config(text=i18n.tr("⏸ 일시정지"))
             self.resume_btn.config(text=i18n.tr("▶ 재개"))
             self.stop_btn.config(text=i18n.tr("■ 중지"))
@@ -2640,6 +2682,71 @@ class SessionView:
             return True
         return False
 
+    def _record_shop_resume_state(self, refresh_count, buy_count, natural_refresh, final_stats):
+        if natural_refresh or not isinstance(final_stats, dict):
+            self._shop_resume_info = None
+            return
+        completed = int(final_stats.get("completed_runs", final_stats.get("total_refreshes", 0)) or 0)
+        remaining = max(0, int(refresh_count) - completed)
+        interrupted = final_stats.get("status") == "failed" or self.was_stopped_by_user
+        if interrupted and remaining > 0:
+            self._shop_resume_info = {
+                "remaining_refreshes": remaining,
+                "buy_count": int(buy_count),
+            }
+            logger.info(
+                "💡 비상런 이어하기 준비됨: 남은 리프레시 %d회 (하늘석 %s개)",
+                remaining,
+                f"{remaining * self.SKY_STONES_PER_REFRESH:,}",
+            )
+        else:
+            self._shop_resume_info = None
+
+    def _update_continue_shop_button(self, running=None):
+        btn = getattr(self, "continue_shop_btn", None)
+        if btn is None:
+            return
+        if running is None:
+            running = self.is_running
+        info = getattr(self, "_shop_resume_info", None)
+        if info and info.get("remaining_refreshes", 0) > 0:
+            n = info["remaining_refreshes"]
+            btn.config(text=i18n.tr("▶ 이어하기 ({count}회)", count=n))
+            can_resume = (not running) and bool(self.adb_controller) and not (
+                getattr(self, "natural_refresh_var", None) is not None and self.natural_refresh_var.get()
+            )
+            btn.config(state=tk.NORMAL if can_resume else tk.DISABLED)
+        else:
+            btn.config(text=i18n.tr("▶ 이어하기"), state=tk.DISABLED)
+
+    def _continue_shop_bot(self):
+        info = getattr(self, "_shop_resume_info", None)
+        if not info or info.get("remaining_refreshes", 0) <= 0:
+            return
+        remaining = int(info["remaining_refreshes"])
+        buy_count = int(info["buy_count"])
+        if getattr(self, "natural_refresh_var", None) is not None and self.natural_refresh_var.get():
+            self.natural_refresh_var.set(False)
+            self._update_natural_refresh_controls()
+        self._shop_input_syncing = True
+        try:
+            self.refresh_count_entry.delete(0, tk.END)
+            self.refresh_count_entry.insert(0, str(remaining))
+            self.sky_stone_budget_entry.delete(0, tk.END)
+            self.sky_stone_budget_entry.insert(0, str(remaining * self.SKY_STONES_PER_REFRESH))
+            self.buy_count_entry.delete(0, tk.END)
+            self.buy_count_entry.insert(0, str(buy_count))
+        finally:
+            self._shop_input_syncing = False
+        self.log(
+            i18n.tr(
+                "▶️ 비상런 이어하기 시작 - 남은 리프레시: {count}회 (하늘석 {stones}개)",
+                count=remaining,
+                stones=f"{remaining * self.SKY_STONES_PER_REFRESH:,}",
+            )
+        )
+        self._start_bot()
+
     def _start_bot(self):
         if self._manual_cleanup_busy():
             return
@@ -3040,6 +3147,7 @@ class SessionView:
                 if final_stats.get('status') == 'failed':
                     has_error = True
                     self._save_failure_report(final_stats)
+                self._record_shop_resume_state(refresh_count, buy_count, natural_refresh, final_stats)
                 self.root.after(0, lambda: self._update_stats(final_stats))
                 self.log(self._format_stats_summary("자동화 중지" if has_error else "✅ 자동화 완료", final_stats))
             except Exception as e:
@@ -3296,6 +3404,7 @@ class SessionView:
 
         if tab_id == "shop":
             self.start_btn.config(state=ready_state)
+            self._update_continue_shop_button(running=running)
             self.test_btn.config(state=ready_state)
             is_shop_mode = self.current_mode == "shop"
             self.pause_btn.config(state=tk.NORMAL if running and is_shop_mode else tk.DISABLED)
@@ -3706,6 +3815,19 @@ class SecretShopGUI:
         self.gear_active = None
         self._create_language_selector()
 
+        self.github_icon_image = create_github_icon_image(16)
+        github_kwargs = {
+            "text": "GitHub",
+            "command": self._open_github_page,
+            "style": "GitHub.TButton",
+            "cursor": "hand2",
+        }
+        if self.github_icon_image is not None:
+            github_kwargs["image"] = self.github_icon_image
+            github_kwargs["compound"] = tk.LEFT
+        self.github_button = ttk.Button(self.header_actions, **github_kwargs)
+        self.github_button.pack(side=tk.LEFT, padx=(0, 6))
+
         self.support_button = ttk.Button(
             self.header_actions,
             text=i18n.tr("제작자 후원 · Buy Me a Coffee"),
@@ -3978,6 +4100,28 @@ class SecretShopGUI:
             bordercolor=[("active", support_hover), ("disabled", colors["line"])],
             lightcolor=[("active", support_hover)],
             darkcolor=[("active", support_hover)],
+        )
+        github_bg = "#24292f"
+        github_hover = "#32383f"
+        style.configure(
+            "GitHub.TButton",
+            background=github_bg,
+            foreground="#ffffff",
+            bordercolor=github_bg,
+            lightcolor=github_bg,
+            darkcolor=github_bg,
+            borderwidth=1,
+            focusthickness=0,
+            font=("맑은 고딕", 9, "bold"),
+            padding=(10, 4),
+        )
+        style.map(
+            "GitHub.TButton",
+            background=[("active", github_hover), ("disabled", colors["surface_alt"])],
+            foreground=[("disabled", "#a79888"), ("active", "#ffffff")],
+            bordercolor=[("active", github_hover), ("disabled", colors["line"])],
+            lightcolor=[("active", github_hover)],
+            darkcolor=[("active", github_hover)],
         )
         lang_bg = "#35302c"
         lang_hover = "#4a443e"
@@ -4449,6 +4593,21 @@ class SecretShopGUI:
             session._restore_chaos_preset()
             if hasattr(session, "_restore_session_settings") and hasattr(session, "mode_notebook"):
                 session._restore_session_settings()
+
+    def _open_github_page(self):
+        try:
+            if webbrowser.open(GITHUB_URL):
+                return
+        except Exception as exc:
+            logger.warning("GitHub 페이지를 열지 못했습니다: %s", exc)
+        messagebox.showerror(
+            i18n.tr("GitHub 페이지 열기 실패"),
+            i18n.tr(
+                "기본 브라우저를 열지 못했습니다.\n아래 주소를 브라우저에 입력해 주세요.\n\n{url}",
+                url=GITHUB_URL,
+            ),
+            parent=self.root,
+        )
 
     def _open_support_page(self):
         try:
