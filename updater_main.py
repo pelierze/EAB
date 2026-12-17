@@ -177,6 +177,15 @@ def schedule_cleanup(workspace, target):
 def main():
     logger = diagnostic_logger('updater')
     logger.info('Updater started: executable=%s; arguments=%s', sys.executable, sys.argv[1:])
+    if len(sys.argv) < 2 or not str(sys.argv[1]).strip():
+        message = (
+            '이 프로그램(EAB-Updater.exe)은 단독으로 실행하는 파일이 아닙니다.\n'
+            'EAB.exe를 실행한 뒤 앱 내 [업데이트 후 재시작] 기능을 사용해 주세요.'
+        )
+        logger.warning('Updater launched directly without plan argument.')
+        if os.name == 'nt':
+            ctypes.windll.user32.MessageBoxW(None, message, 'EAB 업데이터 안내', 0x40)
+        return 1
     result = None
     try:
         plan_path = Path(sys.argv[1]).resolve()

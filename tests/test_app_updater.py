@@ -396,5 +396,14 @@ class CleanupTest(unittest.TestCase):
         self.assertIn('cleanup_error', result)
         self.assertTrue((self.work / 'backup/old.exe').exists())
 
+    def test_direct_launch_without_plan_shows_guidance_message_box(self):
+        with patch.object(sys, 'argv', ['EAB-Updater.exe']), \
+                patch('updater_main.ctypes.windll.user32.MessageBoxW', return_value=1, create=True) as msgbox:
+            self.assertEqual(updater_main(), 1)
+        msgbox.assert_called_once()
+        title, text = msgbox.call_args.args[2], msgbox.call_args.args[1]
+        self.assertIn('EAB', title)
+        self.assertIn('EAB.exe', text)
+
 
 if __name__ == '__main__': unittest.main()

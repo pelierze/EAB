@@ -341,6 +341,8 @@ class SessionView:
         "friendship_label",
         "estimated_remaining_title_label",
         "estimated_remaining_label",
+        "shop_sound_var",
+        "shop_sound_checkbox",
     })
 
     _SESSION_UI_LAZY_ATTRS = frozenset({
@@ -824,6 +826,14 @@ class SessionView:
         )
         self.natural_refresh_checkbox.grid(row=3, column=0, columnspan=6, sticky=tk.W, padx=5, pady=5)
 
+        self.shop_sound_var = tk.BooleanVar(value=True)
+        self.shop_sound_checkbox = ttk.Checkbutton(
+            self.settings_frame,
+            text="완료 안내음 사용",
+            variable=self.shop_sound_var,
+        )
+        self.shop_sound_checkbox.grid(row=4, column=0, columnspan=6, sticky=tk.W, padx=5, pady=5)
+
         self.buy_count_label = ttk.Label(self.settings_frame, text="구매 완료 확인 최대 횟수:")
         self.buy_count_label.grid(row=1, column=0, sticky=tk.W, padx=5, pady=5)
         self.buy_count_entry = ttk.Entry(self.settings_frame, width=10)
@@ -1303,6 +1313,7 @@ class SessionView:
                 text=i18n.tr("자연 갱신만 구매 (하늘석 0개 / 15분 간격 / 중지까지)")
             )
             self.friendship_point_checkbox.config(text=i18n.tr("우정 포인트 구매"))
+            self.shop_sound_checkbox.config(text=i18n.tr("완료 안내음 사용"))
             self.threshold_header_label.config(text=i18n.tr("=== 이미지 매칭 정확도 (70-99) ==="))
             self.mystic_medal_threshold_label.config(text=i18n.tr("신비의 메달:"))
             self.covenant_bookmark_threshold_label.config(text=i18n.tr("성약의 책갈피:"))
@@ -1339,6 +1350,7 @@ class SessionView:
             self.penguin_settings_frame.config(text=i18n.tr("펭귄 구매 설정"))
             self.penguin_cycle_title_label.config(text=i18n.tr("구매 사이클 횟수:"))
             self.penguin_cycle_unit_label.config(text=i18n.tr("회"))
+            self.penguin_sound_checkbox.config(text=i18n.tr("완료 안내음 사용"))
             self.penguin_start_btn.config(text=i18n.tr("펭귄런 시작"))
             self.penguin_stop_btn.config(text=i18n.tr("펭귄런 중지"))
             self.penguin_stats_frame.config(text=i18n.tr("펭귄 통계"))
@@ -1361,6 +1373,7 @@ class SessionView:
             self.event_guide_label.config(
                 text=i18n.tr("가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)")
             )
+            self.event_sound_checkbox.config(text=i18n.tr("완료 안내음 사용"))
             self.event_start_btn.config(text=i18n.tr("이벤트 시작"))
             self.event_stop_btn.config(text=i18n.tr("이벤트 중지"))
             self.event_status_label.config(text=i18n.tr(getattr(self, "_event_status_raw", "대기 중")))
@@ -1407,6 +1420,14 @@ class SessionView:
         self.penguin_cycle_entry.pack(side=tk.LEFT)
         self.penguin_cycle_unit_label = ttk.Label(penguin_cycle_frame, text="회")
         self.penguin_cycle_unit_label.pack(side=tk.LEFT, padx=(4, 0))
+
+        self.penguin_sound_var = tk.BooleanVar(value=True)
+        self.penguin_sound_checkbox = ttk.Checkbutton(
+            self.penguin_settings_frame,
+            text="완료 안내음 사용",
+            variable=self.penguin_sound_var,
+        )
+        self.penguin_sound_checkbox.grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
 
         penguin_control_frame = ttk.Frame(self.penguin_tab, style="CardInner.TFrame", padding=10)
         penguin_control_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -1545,6 +1566,13 @@ class SessionView:
                  "현재 설정된 난이도를 사용합니다.",
             justify=tk.LEFT,
         ).grid(row=3, column=0, columnspan=8, sticky=tk.W, padx=5, pady=(4, 10))
+        self.chaos_sound_var = tk.BooleanVar(value=True)
+        localized(
+            ttk.Checkbutton,
+            settings,
+            "완료 안내음 사용",
+            variable=self.chaos_sound_var,
+        ).grid(row=4, column=0, columnspan=8, sticky=tk.W, padx=5, pady=(0, 4))
         event_settings = localized(ttk.LabelFrame, self.chaos_tab, "미등록 이벤트 처리", padding=10)
         event_settings.pack(fill=tk.X,padx=10,pady=5)
         self.chaos_event_mode = tk.StringVar(value="random")
@@ -1747,6 +1775,13 @@ class SessionView:
             wraplength=540,
         )
         self.event_guide_label.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
+        self.event_sound_var = tk.BooleanVar(value=True)
+        self.event_sound_checkbox = ttk.Checkbutton(
+            self.event_settings_frame,
+            text="완료 안내음 사용",
+            variable=self.event_sound_var,
+        )
+        self.event_sound_checkbox.grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
         self._update_event_upgrade_controls()
         self._update_event_challenge_controls()
 
@@ -2147,6 +2182,7 @@ class SessionView:
                 "natural_refresh": bool(self.natural_refresh_var.get()),
                 "buy_count": self.buy_count_entry.get(),
                 "friendship_point": bool(self.friendship_point_var.get()),
+                "play_sound": bool(self.shop_sound_var.get()),
                 "selected_macro_id": getattr(self, "selected_macro_id", "secret_shop"),
                 "thresholds": {
                     "mystic_medal": self.mystic_medal_threshold.get(),
@@ -2160,6 +2196,7 @@ class SessionView:
         if tab_id == "penguin" and "penguin" in self._built_tabs:
             return {
                 "cycle_count": self.penguin_cycle_entry.get(),
+                "play_sound": bool(self.penguin_sound_var.get()),
             }
         if tab_id == "chaos" and "chaos" in self._built_tabs:
             return {
@@ -2167,6 +2204,7 @@ class SessionView:
                 "event_mode": self.chaos_event_mode.get(),
                 "save_unknown": bool(self.chaos_save_unknown.get()),
                 "buy_future_investment": bool(self.chaos_buy_future_investment.get()),
+                "play_sound": bool(self.chaos_sound_var.get()),
             }
         if tab_id == "event" and "event" in self._built_tabs:
             return {
@@ -2176,6 +2214,7 @@ class SessionView:
                 "upgrade_retry_sell_count": self.event_upgrade_retry_entry.get(),
                 "auto_challenge": bool(self.event_auto_challenge_var.get()),
                 "challenge_retry_upgrade_count": self.event_challenge_retry_entry.get(),
+                "play_sound": bool(self.event_sound_var.get()),
             }
         return None
 
@@ -2218,6 +2257,8 @@ class SessionView:
                         self._set_entry_value(self.buy_count_entry, shop["buy_count"])
                     if isinstance(shop.get("friendship_point"), bool):
                         self.friendship_point_var.set(shop["friendship_point"])
+                    if isinstance(shop.get("play_sound"), bool):
+                        self.shop_sound_var.set(shop["play_sound"])
                     thresholds = shop.get("thresholds")
                     if isinstance(thresholds, dict):
                         threshold_widgets = {
@@ -2261,8 +2302,11 @@ class SessionView:
 
             if "penguin" in target_tabs and "penguin" in self._built_tabs:
                 penguin = saved.get("penguin")
-                if isinstance(penguin, dict) and "cycle_count" in penguin:
-                    self._set_entry_value(self.penguin_cycle_entry, penguin["cycle_count"])
+                if isinstance(penguin, dict):
+                    if "cycle_count" in penguin:
+                        self._set_entry_value(self.penguin_cycle_entry, penguin["cycle_count"])
+                    if isinstance(penguin.get("play_sound"), bool):
+                        self.penguin_sound_var.set(penguin["play_sound"])
 
             if "chaos" in target_tabs and "chaos" in self._built_tabs:
                 chaos = saved.get("chaos")
@@ -2276,6 +2320,8 @@ class SessionView:
                         self.chaos_save_unknown.set(chaos["save_unknown"])
                     if isinstance(chaos.get("buy_future_investment"), bool):
                         self.chaos_buy_future_investment.set(chaos["buy_future_investment"])
+                    if isinstance(chaos.get("play_sound"), bool):
+                        self.chaos_sound_var.set(chaos["play_sound"])
 
             if "event" in target_tabs and "event" in self._built_tabs:
                 event = saved.get("event")
@@ -2292,6 +2338,8 @@ class SessionView:
                         self.event_auto_challenge_var.set(event["auto_challenge"])
                     if "challenge_retry_upgrade_count" in event:
                         self._set_entry_value(self.event_challenge_retry_entry, event["challenge_retry_upgrade_count"])
+                    if isinstance(event.get("play_sound"), bool):
+                        self.event_sound_var.set(event["play_sound"])
                     self._update_event_upgrade_controls()
                     self._update_event_challenge_controls()
 
@@ -3113,9 +3161,9 @@ class SessionView:
         self._update_chaos_stats(stats)
         self._set_running_ui(False)
         if stats.get("status") == "completed":
-            self._play_complete_sound()
+            self._play_complete_sound("chaos")
         else:
-            self._play_stopped_sound()
+            self._play_stopped_sound("chaos")
 
 
     def _get_selected_macro(self):
@@ -3163,9 +3211,9 @@ class SessionView:
                 if not self.app.is_closing:
                     self.root.after(0, lambda: self._set_running_ui(False))
                     if self.was_stopped_by_user or has_error:
-                        self.root.after(0, self._play_stopped_sound)
+                        self.root.after(0, lambda: self._play_stopped_sound("shop"))
                     else:
-                        self.root.after(0, self._play_complete_sound)
+                        self.root.after(0, lambda: self._play_complete_sound("shop"))
 
 
     def _run_penguin_bot(self):
@@ -3191,9 +3239,9 @@ class SessionView:
                 if not self.app.is_closing:
                     self.root.after(0, lambda: self._set_running_ui(False))
                     if self.was_stopped_by_user or has_error:
-                        self.root.after(0, self._play_stopped_sound)
+                        self.root.after(0, lambda: self._play_stopped_sound("penguin"))
                     else:
-                        self.root.after(0, self._play_complete_sound)
+                        self.root.after(0, lambda: self._play_complete_sound("penguin"))
 
 
     def _run_event_bot(self):
@@ -3226,9 +3274,9 @@ class SessionView:
                 if not self.app.is_closing:
                     self.root.after(0, lambda: self._set_running_ui(False))
                     if self.was_stopped_by_user or has_error:
-                        self.root.after(0, self._play_stopped_sound)
+                        self.root.after(0, lambda: self._play_stopped_sound("event"))
                     else:
-                        self.root.after(0, self._play_complete_sound)
+                        self.root.after(0, lambda: self._play_complete_sound("event"))
 
     def _update_running_state(self):
         if self.is_running and self.bot:
@@ -3313,7 +3361,27 @@ class SessionView:
                 else:
                     self.log("⛔ 봇이 중지되었습니다.")
 
-    def _play_complete_sound(self):
+    def _is_tab_sound_enabled(self, tab_id=None) -> bool:
+        target = tab_id or getattr(self, "current_mode", None) or "shop"
+        var_name = {
+            "shop": "shop_sound_var",
+            "penguin": "penguin_sound_var",
+            "chaos": "chaos_sound_var",
+            "event": "event_sound_var",
+        }.get(target)
+        if not var_name:
+            return True
+        if var_name in self.__dict__:
+            return bool(self.__dict__[var_name].get())
+        saved = getattr(self, "_saved_session_data", None)
+        if isinstance(saved, dict) and isinstance(saved.get(target), dict):
+            if isinstance(saved[target].get("play_sound"), bool):
+                return saved[target]["play_sound"]
+        return True
+
+    def _play_complete_sound(self, tab_id=None):
+        if not self._is_tab_sound_enabled(tab_id):
+            return
         played = False
         if winsound:
             try:
@@ -3325,7 +3393,9 @@ class SessionView:
         if not played:
             self.root.bell()
 
-    def _play_stopped_sound(self):
+    def _play_stopped_sound(self, tab_id=None):
+        if not self._is_tab_sound_enabled(tab_id):
+            return
         played = False
         if winsound:
             try:

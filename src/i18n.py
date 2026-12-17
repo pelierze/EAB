@@ -287,6 +287,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "구매 완료 검증 횟수:": "Max Purchase Verify Retries:",
         "(steps 매크로 미사용)": "(Unused in steps macro)",
         "우정 포인트 구매": "Buy Friendship Points",
+    "완료 안내음 사용": "Play completion sound",
         "자연 갱신만 구매 (하늘석 0개 / 15분 간격 / 중지까지)": "Free Refresh Only (0 Skystones / 15m Interval / Until Stopped)",
         "=== 이미지 매칭 정확도 (70-99) ===": "=== Image Match Threshold (70-99) ===",
         "신비의 메달:": "Mystic Medals:",
