@@ -103,6 +103,7 @@ logger = logging.getLogger(__name__)
 LOG_SESSION = contextvars.ContextVar("log_session", default="App")
 SUPPORT_URL = "https://buymeacoffee.com/pelierze"
 GITHUB_URL = "https://github.com/pelierze/EAB"
+ENABLE_GEAR_TAB = False
 
 
 def create_github_icon_image(size: int = 16):
@@ -3923,8 +3924,9 @@ class SecretShopGUI:
         ]
         for session in self.sessions:
             self.notebook.add(session.frame, text=i18n.tr(session.name))
-        from .gear_export import GearTab
-        self.gear_tab = GearTab(self)
+        if ENABLE_GEAR_TAB:
+            from .gear_export import GearTab
+            self.gear_tab = GearTab(self)
         self._restore_active_session_tab()
         self._last_saved_active_session = initial_active_session
         self._restoring_session_tabs = False
