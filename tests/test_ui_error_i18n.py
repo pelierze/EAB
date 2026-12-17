@@ -43,6 +43,7 @@ class UiErrorTranslationTests(unittest.TestCase):
             session = MagicMock()
             session.name = 'test'
             session.is_running = False
+            session._manual_cleanup_busy.return_value = False
             session._stove_resize_pending = False
             session.penguin_cycle_entry.get.return_value = value
             with patch('src.gui.messagebox.showerror') as show:

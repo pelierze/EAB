@@ -102,6 +102,38 @@ from src.log_retention import BotLogHandler, CleanupResult, cleanup_logs, trim_r
 logger = logging.getLogger(__name__)
 LOG_SESSION = contextvars.ContextVar("log_session", default="App")
 SUPPORT_URL = "https://buymeacoffee.com/pelierze"
+GITHUB_URL = "https://github.com/pelierze/EAB"
+
+
+def create_github_icon_image(size: int = 16):
+    """Render a crisp white GitHub mark icon in memory for the header button."""
+    try:
+        from PIL import ImageDraw
+        scale = 4
+        canvas = size * scale
+        img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        # Outer circular badge
+        margin = 2
+        draw.ellipse((margin, margin, canvas - margin, canvas - margin), fill=(255, 255, 255, 255))
+        # Dark silhouette cutout of Octocat head + ears + body (creates negative-space mark)
+        bg = (36, 41, 47, 255)
+        cx = canvas // 2
+        # Ears
+        draw.polygon([(cx - 16, 15), (cx - 19, 28), (cx - 8, 22)], fill=bg)
+        draw.polygon([(cx + 16, 15), (cx + 19, 28), (cx + 8, 22)], fill=bg)
+        # Head
+        draw.ellipse((cx - 18, 18, cx + 18, 43), fill=bg)
+        # Neck / body connecting to bottom edge
+        draw.chord((cx - 10, 38, cx + 10, canvas + 6), start=180, end=360, fill=bg)
+        draw.rectangle((cx - 9, 44, cx + 9, canvas - 2), fill=bg)
+        # Subtle tail curve on left
+        draw.arc((cx - 22, 42, cx - 6, 56), start=160, end=290, fill=bg, width=3)
+        resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
+        resized = img.resize((size, size), resampling)
+        return ImageTk.PhotoImage(resized)
+    except Exception:
+        return None
 
 
 def get_resource_root() -> Path:
@@ -283,6 +315,7 @@ class SessionView:
         "macro_select_label",
         "macro_combo",
         "start_btn",
+        "continue_shop_btn",
         "pause_btn",
         "resume_btn",
         "stop_btn",
@@ -305,6 +338,10 @@ class SessionView:
         "mystic_efficiency_label",
         "friendship_title_label",
         "friendship_label",
+        "estimated_remaining_title_label",
+        "estimated_remaining_label",
+        "shop_sound_var",
+        "shop_sound_checkbox",
     })
 
     _SESSION_UI_LAZY_ATTRS = frozenset({
@@ -788,6 +825,14 @@ class SessionView:
         )
         self.natural_refresh_checkbox.grid(row=3, column=0, columnspan=6, sticky=tk.W, padx=5, pady=5)
 
+        self.shop_sound_var = tk.BooleanVar(value=True)
+        self.shop_sound_checkbox = ttk.Checkbutton(
+            self.settings_frame,
+            text="완료 안내음 사용",
+            variable=self.shop_sound_var,
+        )
+        self.shop_sound_checkbox.grid(row=4, column=0, columnspan=6, sticky=tk.W, padx=5, pady=5)
+
         self.buy_count_label = ttk.Label(self.settings_frame, text="구매 완료 확인 최대 횟수:")
         self.buy_count_label.grid(row=1, column=0, sticky=tk.W, padx=5, pady=5)
         self.buy_count_entry = ttk.Entry(self.settings_frame, width=10)
@@ -864,6 +909,14 @@ class SessionView:
         self.start_btn = ttk.Button(control_frame, text="▶ 시작", command=self._start_bot, state=tk.DISABLED)
         self.start_btn.pack(side=tk.LEFT, padx=5)
 
+        self.continue_shop_btn = ttk.Button(
+            control_frame,
+            text="▶ 이어하기",
+            command=self._continue_shop_bot,
+            state=tk.DISABLED,
+        )
+        self.continue_shop_btn.pack(side=tk.LEFT, padx=5)
+
         self.pause_btn = ttk.Button(control_frame, text="⏸ 일시정지", command=self._pause_bot, state=tk.DISABLED)
         self.pause_btn.pack(side=tk.LEFT, padx=5)
 
@@ -924,6 +977,11 @@ class SessionView:
         self.friendship_title_label.grid(row=0, column=6, sticky=tk.W, padx=5, pady=2)
         self.friendship_label = ttk.Label(stats_grid, text="0", foreground="#1E88E5", font=("맑은 고딕", 10, "bold"))
         self.friendship_label.grid(row=0, column=7, sticky=tk.W, padx=5, pady=2)
+
+        self.estimated_remaining_title_label = ttk.Label(stats_grid, text="예상 남은 시간:")
+        self.estimated_remaining_title_label.grid(row=2, column=0, sticky=tk.W, padx=5, pady=2)
+        self.estimated_remaining_label = ttk.Label(stats_grid, text="-", foreground="#1E88E5", font=("맑은 고딕", 10, "bold"))
+        self.estimated_remaining_label.grid(row=2, column=1, columnspan=3, sticky=tk.W, padx=5, pady=2)
 
     def _toggle_log(self):
         self.frame.toggle_log()
@@ -1254,6 +1312,7 @@ class SessionView:
                 text=i18n.tr("자연 갱신만 구매 (하늘석 0개 / 15분 간격 / 중지까지)")
             )
             self.friendship_point_checkbox.config(text=i18n.tr("우정 포인트 구매"))
+            self.shop_sound_checkbox.config(text=i18n.tr("완료 안내음 사용"))
             self.threshold_header_label.config(text=i18n.tr("=== 이미지 매칭 정확도 (70-99) ==="))
             self.mystic_medal_threshold_label.config(text=i18n.tr("신비의 메달:"))
             self.covenant_bookmark_threshold_label.config(text=i18n.tr("성약의 책갈피:"))
@@ -1266,6 +1325,7 @@ class SessionView:
             self.refresh_macro_combo()
             self._update_macro_dependent_controls()
             self.start_btn.config(text=i18n.tr("▶ 시작"))
+            self._update_continue_shop_button()
             self.pause_btn.config(text=i18n.tr("⏸ 일시정지"))
             self.resume_btn.config(text=i18n.tr("▶ 재개"))
             self.stop_btn.config(text=i18n.tr("■ 중지"))
@@ -1282,12 +1342,14 @@ class SessionView:
             self.sky_stone_title_label.config(text=i18n.tr("하늘석 사용량:"))
             self.bookmark_efficiency_title_label.config(text=i18n.tr("성약 획득량/하늘석:"))
             self.mystic_efficiency_title_label.config(text=i18n.tr("신비 획득량/하늘석:"))
+            self.estimated_remaining_title_label.config(text=i18n.tr("예상 남은 시간:"))
             if self._last_stats is not None:
                 self._update_stats(self._last_stats)
         elif tab_id == "penguin":
             self.penguin_settings_frame.config(text=i18n.tr("펭귄 구매 설정"))
             self.penguin_cycle_title_label.config(text=i18n.tr("구매 사이클 횟수:"))
             self.penguin_cycle_unit_label.config(text=i18n.tr("회"))
+            self.penguin_sound_checkbox.config(text=i18n.tr("완료 안내음 사용"))
             self.penguin_start_btn.config(text=i18n.tr("펭귄런 시작"))
             self.penguin_stop_btn.config(text=i18n.tr("펭귄런 중지"))
             self.penguin_stats_frame.config(text=i18n.tr("펭귄 통계"))
@@ -1310,6 +1372,7 @@ class SessionView:
             self.event_guide_label.config(
                 text=i18n.tr("가방 가득 참이 감지되면 주기 전이라도 즉시 판매하며, 업그레이드 중단 후 지정한 일괄 판매 횟수만큼 판매하면 다시 확인합니다. (0회 설정 시 재시도 안 함)")
             )
+            self.event_sound_checkbox.config(text=i18n.tr("완료 안내음 사용"))
             self.event_start_btn.config(text=i18n.tr("이벤트 시작"))
             self.event_stop_btn.config(text=i18n.tr("이벤트 중지"))
             self.event_status_label.config(text=i18n.tr(getattr(self, "_event_status_raw", "대기 중")))
@@ -1356,6 +1419,14 @@ class SessionView:
         self.penguin_cycle_entry.pack(side=tk.LEFT)
         self.penguin_cycle_unit_label = ttk.Label(penguin_cycle_frame, text="회")
         self.penguin_cycle_unit_label.pack(side=tk.LEFT, padx=(4, 0))
+
+        self.penguin_sound_var = tk.BooleanVar(value=True)
+        self.penguin_sound_checkbox = ttk.Checkbutton(
+            self.penguin_settings_frame,
+            text="완료 안내음 사용",
+            variable=self.penguin_sound_var,
+        )
+        self.penguin_sound_checkbox.grid(row=1, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
 
         penguin_control_frame = ttk.Frame(self.penguin_tab, style="CardInner.TFrame", padding=10)
         penguin_control_frame.pack(fill=tk.X, padx=10, pady=5)
@@ -1494,6 +1565,13 @@ class SessionView:
                  "현재 설정된 난이도를 사용합니다.",
             justify=tk.LEFT,
         ).grid(row=3, column=0, columnspan=8, sticky=tk.W, padx=5, pady=(4, 10))
+        self.chaos_sound_var = tk.BooleanVar(value=True)
+        localized(
+            ttk.Checkbutton,
+            settings,
+            "완료 안내음 사용",
+            variable=self.chaos_sound_var,
+        ).grid(row=4, column=0, columnspan=8, sticky=tk.W, padx=5, pady=(0, 4))
         event_settings = localized(ttk.LabelFrame, self.chaos_tab, "미등록 이벤트 처리", padding=10)
         event_settings.pack(fill=tk.X,padx=10,pady=5)
         self.chaos_event_mode = tk.StringVar(value="random")
@@ -1696,6 +1774,13 @@ class SessionView:
             wraplength=540,
         )
         self.event_guide_label.grid(row=6, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(4, 2))
+        self.event_sound_var = tk.BooleanVar(value=True)
+        self.event_sound_checkbox = ttk.Checkbutton(
+            self.event_settings_frame,
+            text="완료 안내음 사용",
+            variable=self.event_sound_var,
+        )
+        self.event_sound_checkbox.grid(row=7, column=0, columnspan=2, sticky=tk.W, padx=5, pady=4)
         self._update_event_upgrade_controls()
         self._update_event_challenge_controls()
 
@@ -2096,6 +2181,7 @@ class SessionView:
                 "natural_refresh": bool(self.natural_refresh_var.get()),
                 "buy_count": self.buy_count_entry.get(),
                 "friendship_point": bool(self.friendship_point_var.get()),
+                "play_sound": bool(self.shop_sound_var.get()),
                 "selected_macro_id": getattr(self, "selected_macro_id", "secret_shop"),
                 "thresholds": {
                     "mystic_medal": self.mystic_medal_threshold.get(),
@@ -2109,6 +2195,7 @@ class SessionView:
         if tab_id == "penguin" and "penguin" in self._built_tabs:
             return {
                 "cycle_count": self.penguin_cycle_entry.get(),
+                "play_sound": bool(self.penguin_sound_var.get()),
             }
         if tab_id == "chaos" and "chaos" in self._built_tabs:
             return {
@@ -2116,6 +2203,7 @@ class SessionView:
                 "event_mode": self.chaos_event_mode.get(),
                 "save_unknown": bool(self.chaos_save_unknown.get()),
                 "buy_future_investment": bool(self.chaos_buy_future_investment.get()),
+                "play_sound": bool(self.chaos_sound_var.get()),
             }
         if tab_id == "event" and "event" in self._built_tabs:
             return {
@@ -2125,6 +2213,7 @@ class SessionView:
                 "upgrade_retry_sell_count": self.event_upgrade_retry_entry.get(),
                 "auto_challenge": bool(self.event_auto_challenge_var.get()),
                 "challenge_retry_upgrade_count": self.event_challenge_retry_entry.get(),
+                "play_sound": bool(self.event_sound_var.get()),
             }
         return None
 
@@ -2167,6 +2256,8 @@ class SessionView:
                         self._set_entry_value(self.buy_count_entry, shop["buy_count"])
                     if isinstance(shop.get("friendship_point"), bool):
                         self.friendship_point_var.set(shop["friendship_point"])
+                    if isinstance(shop.get("play_sound"), bool):
+                        self.shop_sound_var.set(shop["play_sound"])
                     thresholds = shop.get("thresholds")
                     if isinstance(thresholds, dict):
                         threshold_widgets = {
@@ -2210,8 +2301,11 @@ class SessionView:
 
             if "penguin" in target_tabs and "penguin" in self._built_tabs:
                 penguin = saved.get("penguin")
-                if isinstance(penguin, dict) and "cycle_count" in penguin:
-                    self._set_entry_value(self.penguin_cycle_entry, penguin["cycle_count"])
+                if isinstance(penguin, dict):
+                    if "cycle_count" in penguin:
+                        self._set_entry_value(self.penguin_cycle_entry, penguin["cycle_count"])
+                    if isinstance(penguin.get("play_sound"), bool):
+                        self.penguin_sound_var.set(penguin["play_sound"])
 
             if "chaos" in target_tabs and "chaos" in self._built_tabs:
                 chaos = saved.get("chaos")
@@ -2225,6 +2319,8 @@ class SessionView:
                         self.chaos_save_unknown.set(chaos["save_unknown"])
                     if isinstance(chaos.get("buy_future_investment"), bool):
                         self.chaos_buy_future_investment.set(chaos["buy_future_investment"])
+                    if isinstance(chaos.get("play_sound"), bool):
+                        self.chaos_sound_var.set(chaos["play_sound"])
 
             if "event" in target_tabs and "event" in self._built_tabs:
                 event = saved.get("event")
@@ -2241,6 +2337,8 @@ class SessionView:
                         self.event_auto_challenge_var.set(event["auto_challenge"])
                     if "challenge_retry_upgrade_count" in event:
                         self._set_entry_value(self.event_challenge_retry_entry, event["challenge_retry_upgrade_count"])
+                    if isinstance(event.get("play_sound"), bool):
+                        self.event_sound_var.set(event["play_sound"])
                     self._update_event_upgrade_controls()
                     self._update_event_challenge_controls()
 
@@ -2629,6 +2727,71 @@ class SessionView:
             return True
         return False
 
+    def _record_shop_resume_state(self, refresh_count, buy_count, natural_refresh, final_stats):
+        if natural_refresh or not isinstance(final_stats, dict):
+            self._shop_resume_info = None
+            return
+        completed = int(final_stats.get("completed_runs", final_stats.get("total_refreshes", 0)) or 0)
+        remaining = max(0, int(refresh_count) - completed)
+        interrupted = final_stats.get("status") == "failed" or self.was_stopped_by_user
+        if interrupted and remaining > 0:
+            self._shop_resume_info = {
+                "remaining_refreshes": remaining,
+                "buy_count": int(buy_count),
+            }
+            logger.info(
+                "💡 비상런 이어하기 준비됨: 남은 리프레시 %d회 (하늘석 %s개)",
+                remaining,
+                f"{remaining * self.SKY_STONES_PER_REFRESH:,}",
+            )
+        else:
+            self._shop_resume_info = None
+
+    def _update_continue_shop_button(self, running=None):
+        btn = getattr(self, "continue_shop_btn", None)
+        if btn is None:
+            return
+        if running is None:
+            running = self.is_running
+        info = getattr(self, "_shop_resume_info", None)
+        if info and info.get("remaining_refreshes", 0) > 0:
+            n = info["remaining_refreshes"]
+            btn.config(text=i18n.tr("▶ 이어하기 ({count}회)", count=n))
+            can_resume = (not running) and bool(self.adb_controller) and not (
+                getattr(self, "natural_refresh_var", None) is not None and self.natural_refresh_var.get()
+            )
+            btn.config(state=tk.NORMAL if can_resume else tk.DISABLED)
+        else:
+            btn.config(text=i18n.tr("▶ 이어하기"), state=tk.DISABLED)
+
+    def _continue_shop_bot(self):
+        info = getattr(self, "_shop_resume_info", None)
+        if not info or info.get("remaining_refreshes", 0) <= 0:
+            return
+        remaining = int(info["remaining_refreshes"])
+        buy_count = int(info["buy_count"])
+        if getattr(self, "natural_refresh_var", None) is not None and self.natural_refresh_var.get():
+            self.natural_refresh_var.set(False)
+            self._update_natural_refresh_controls()
+        self._shop_input_syncing = True
+        try:
+            self.refresh_count_entry.delete(0, tk.END)
+            self.refresh_count_entry.insert(0, str(remaining))
+            self.sky_stone_budget_entry.delete(0, tk.END)
+            self.sky_stone_budget_entry.insert(0, str(remaining * self.SKY_STONES_PER_REFRESH))
+            self.buy_count_entry.delete(0, tk.END)
+            self.buy_count_entry.insert(0, str(buy_count))
+        finally:
+            self._shop_input_syncing = False
+        self.log(
+            i18n.tr(
+                "▶️ 비상런 이어하기 시작 - 남은 리프레시: {count}회 (하늘석 {stones}개)",
+                count=remaining,
+                stones=f"{remaining * self.SKY_STONES_PER_REFRESH:,}",
+            )
+        )
+        self._start_bot()
+
     def _start_bot(self):
         if self._manual_cleanup_busy():
             return
@@ -2637,6 +2800,8 @@ class SessionView:
                 return
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+            if not self._ensure_stove_window_on_screen():
                 return
 
             try:
@@ -2722,6 +2887,32 @@ class SessionView:
             self.bot_thread = threading.Thread(target=self._run_bot, args=(refresh_count, buy_count, natural_refresh), daemon=True)
             self.bot_thread.start()
 
+    def _ensure_stove_window_on_screen(self):
+        device = self.adb_controller
+        capture_backend = getattr(device, "capture_backend", None)
+        hwnd = getattr(capture_backend, "hwnd", None) if capture_backend is not None else None
+        if not hwnd:
+            return True
+        try:
+            result = WindowResizer().ensure_on_screen(hwnd)
+        except (OSError, ValueError) as exc:
+            logger.warning("STOVE 창 화면 영역 확인 실패: %s", exc)
+            return True
+        if result.get("restored"):
+            logger.info("최소화된 게임 창을 복원했습니다. (최소화 상태에서는 화면을 캡처할 수 없습니다.)")
+        if result.get("repositioned"):
+            logger.warning("⚠️ 게임 창 일부가 모니터 화면 밖으로 벗어나 있어 작업 영역 안으로 자동 이동했습니다.")
+        if result.get("minimized") or result.get("still_clipped"):
+            messagebox.showwarning(
+                i18n.tr("게임 창 위치 확인"),
+                i18n.tr(
+                    "게임 창이 최소화되어 있거나 모니터 화면 밖으로 벗어나 있어 정상 동작하지 않을 수 있습니다.\n"
+                    "최소화를 해제하고 게임 창 전체가 모니터 화면 안에 들어오도록 배치해 주세요."
+                ),
+            )
+            return False
+        return True
+
     def _confirm_shop_resolution(self):
         device = self.adb_controller
         capture_backend = getattr(device, "capture_backend", None)
@@ -2746,6 +2937,8 @@ class SessionView:
                 return
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+            if not self._ensure_stove_window_on_screen():
                 return
 
             try:
@@ -2837,6 +3030,8 @@ class SessionView:
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
                 return
+            if not self._ensure_stove_window_on_screen():
+                return
 
             self.was_stopped_by_user = False
             self._save_session_settings()
@@ -2875,6 +3070,8 @@ class SessionView:
                 return
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+            if not self._ensure_stove_window_on_screen():
                 return
             try:
                 hero_ids = []
@@ -2960,9 +3157,9 @@ class SessionView:
         self._update_chaos_stats(stats)
         self._set_running_ui(False)
         if stats.get("status") == "completed":
-            self._play_complete_sound()
+            self._play_complete_sound("chaos")
         else:
-            self._play_stopped_sound()
+            self._play_stopped_sound("chaos")
 
 
     def _get_selected_macro(self):
@@ -2995,6 +3192,7 @@ class SessionView:
                 if final_stats.get('status') == 'failed':
                     has_error = True
                     self._save_failure_report(final_stats)
+                self._record_shop_resume_state(refresh_count, buy_count, natural_refresh, final_stats)
                 self.root.after(0, lambda: self._update_stats(final_stats))
                 self.log(self._format_stats_summary("자동화 중지" if has_error else "✅ 자동화 완료", final_stats))
             except Exception as e:
@@ -3009,9 +3207,9 @@ class SessionView:
                 if not self.app.is_closing:
                     self.root.after(0, lambda: self._set_running_ui(False))
                     if self.was_stopped_by_user or has_error:
-                        self.root.after(0, self._play_stopped_sound)
+                        self.root.after(0, lambda: self._play_stopped_sound("shop"))
                     else:
-                        self.root.after(0, self._play_complete_sound)
+                        self.root.after(0, lambda: self._play_complete_sound("shop"))
 
 
     def _run_penguin_bot(self):
@@ -3037,9 +3235,9 @@ class SessionView:
                 if not self.app.is_closing:
                     self.root.after(0, lambda: self._set_running_ui(False))
                     if self.was_stopped_by_user or has_error:
-                        self.root.after(0, self._play_stopped_sound)
+                        self.root.after(0, lambda: self._play_stopped_sound("penguin"))
                     else:
-                        self.root.after(0, self._play_complete_sound)
+                        self.root.after(0, lambda: self._play_complete_sound("penguin"))
 
 
     def _run_event_bot(self):
@@ -3072,9 +3270,9 @@ class SessionView:
                 if not self.app.is_closing:
                     self.root.after(0, lambda: self._set_running_ui(False))
                     if self.was_stopped_by_user or has_error:
-                        self.root.after(0, self._play_stopped_sound)
+                        self.root.after(0, lambda: self._play_stopped_sound("event"))
                     else:
-                        self.root.after(0, self._play_complete_sound)
+                        self.root.after(0, lambda: self._play_complete_sound("event"))
 
     def _update_running_state(self):
         if self.is_running and self.bot:
@@ -3159,7 +3357,27 @@ class SessionView:
                 else:
                     self.log("⛔ 봇이 중지되었습니다.")
 
-    def _play_complete_sound(self):
+    def _is_tab_sound_enabled(self, tab_id=None) -> bool:
+        target = tab_id or getattr(self, "current_mode", None) or "shop"
+        var_name = {
+            "shop": "shop_sound_var",
+            "penguin": "penguin_sound_var",
+            "chaos": "chaos_sound_var",
+            "event": "event_sound_var",
+        }.get(target)
+        if not var_name:
+            return True
+        if var_name in self.__dict__:
+            return bool(self.__dict__[var_name].get())
+        saved = getattr(self, "_saved_session_data", None)
+        if isinstance(saved, dict) and isinstance(saved.get(target), dict):
+            if isinstance(saved[target].get("play_sound"), bool):
+                return saved[target]["play_sound"]
+        return True
+
+    def _play_complete_sound(self, tab_id=None):
+        if not self._is_tab_sound_enabled(tab_id):
+            return
         played = False
         if winsound:
             try:
@@ -3171,7 +3389,9 @@ class SessionView:
         if not played:
             self.root.bell()
 
-    def _play_stopped_sound(self):
+    def _play_stopped_sound(self, tab_id=None):
+        if not self._is_tab_sound_enabled(tab_id):
+            return
         played = False
         if winsound:
             try:
@@ -3251,6 +3471,7 @@ class SessionView:
 
         if tab_id == "shop":
             self.start_btn.config(state=ready_state)
+            self._update_continue_shop_button(running=running)
             self.test_btn.config(state=ready_state)
             is_shop_mode = self.current_mode == "shop"
             self.pause_btn.config(state=tk.NORMAL if running and is_shop_mode else tk.DISABLED)
@@ -3348,6 +3569,37 @@ class SessionView:
             self.elapsed_time_label.config(text=f"{hours:02d}:{minutes:02d}:{seconds:02d}")
         else:
             self.elapsed_time_label.config(text="00:00:00")
+
+        est_sec = stats.get("estimated_remaining_seconds")
+        est_finish = stats.get("estimated_finish_time")
+        if est_sec is not None and est_sec > 0 and not stats.get("end_time"):
+            est_text = self._format_estimated_remaining(est_sec, est_finish)
+            self.estimated_remaining_label.config(text=est_text)
+        else:
+            self.estimated_remaining_label.config(text="-")
+
+    @staticmethod
+    def _format_estimated_remaining(seconds: int, finish_ts=None) -> str:
+        seconds = max(0, int(seconds))
+        hours, rem = divmod(seconds, 3600)
+        minutes, secs = divmod(rem, 60)
+        if i18n.get_language() == "en":
+            if hours > 0:
+                dur = f"~{hours}h {minutes}m" if minutes else f"~{hours}h"
+            elif minutes > 0:
+                dur = f"~{minutes}m"
+            else:
+                dur = f"~{secs}s"
+        else:
+            if hours > 0:
+                dur = f"약 {hours}시간 {minutes}분" if minutes else f"약 {hours}시간"
+            elif minutes > 0:
+                dur = f"약 {minutes}분"
+            else:
+                dur = f"약 {secs}초"
+        if finish_ts:
+            return f"{dur} ({time.strftime('%H:%M', time.localtime(finish_ts))})"
+        return dur
 
 
     def _update_penguin_stats(self, stats):
@@ -3468,6 +3720,8 @@ class SessionView:
         with log_session(self.name):
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
+                return
+            if not self._ensure_stove_window_on_screen():
                 return
             if self.is_running:
                 messagebox.showwarning(i18n.tr("경고"), i18n.tr("봇이 실행 중일 때는 테스트할 수 없습니다."))
@@ -3626,6 +3880,19 @@ class SecretShopGUI:
 
         self.header_actions = ttk.Frame(self.root_container, style="Root.TFrame")
         self._create_language_selector()
+
+        self.github_icon_image = create_github_icon_image(16)
+        github_kwargs = {
+            "text": "GitHub",
+            "command": self._open_github_page,
+            "style": "GitHub.TButton",
+            "cursor": "hand2",
+        }
+        if self.github_icon_image is not None:
+            github_kwargs["image"] = self.github_icon_image
+            github_kwargs["compound"] = tk.LEFT
+        self.github_button = ttk.Button(self.header_actions, **github_kwargs)
+        self.github_button.pack(side=tk.LEFT, padx=(0, 6))
 
         self.support_button = ttk.Button(
             self.header_actions,
@@ -3895,6 +4162,28 @@ class SecretShopGUI:
             bordercolor=[("active", support_hover), ("disabled", colors["line"])],
             lightcolor=[("active", support_hover)],
             darkcolor=[("active", support_hover)],
+        )
+        github_bg = "#24292f"
+        github_hover = "#32383f"
+        style.configure(
+            "GitHub.TButton",
+            background=github_bg,
+            foreground="#ffffff",
+            bordercolor=github_bg,
+            lightcolor=github_bg,
+            darkcolor=github_bg,
+            borderwidth=1,
+            focusthickness=0,
+            font=("맑은 고딕", 9, "bold"),
+            padding=(10, 4),
+        )
+        style.map(
+            "GitHub.TButton",
+            background=[("active", github_hover), ("disabled", colors["surface_alt"])],
+            foreground=[("disabled", "#a79888"), ("active", "#ffffff")],
+            bordercolor=[("active", github_hover), ("disabled", colors["line"])],
+            lightcolor=[("active", github_hover)],
+            darkcolor=[("active", github_hover)],
         )
         lang_bg = "#35302c"
         lang_hover = "#4a443e"
@@ -4364,6 +4653,21 @@ class SecretShopGUI:
             session._restore_chaos_preset()
             if hasattr(session, "_restore_session_settings") and hasattr(session, "mode_notebook"):
                 session._restore_session_settings()
+
+    def _open_github_page(self):
+        try:
+            if webbrowser.open(GITHUB_URL):
+                return
+        except Exception as exc:
+            logger.warning("GitHub 페이지를 열지 못했습니다: %s", exc)
+        messagebox.showerror(
+            i18n.tr("GitHub 페이지 열기 실패"),
+            i18n.tr(
+                "기본 브라우저를 열지 못했습니다.\n아래 주소를 브라우저에 입력해 주세요.\n\n{url}",
+                url=GITHUB_URL,
+            ),
+            parent=self.root,
+        )
 
     def _open_support_page(self):
         try:

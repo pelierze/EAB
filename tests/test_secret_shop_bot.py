@@ -230,6 +230,70 @@ class SecretShopBotScrollTest(unittest.TestCase):
             "friendship_point_bought",
         )
 
+    def test_detect_clipped_black_edge_flags_partial_offscreen_only(self):
+        import numpy as np
+        from src.image_matcher import detect_clipped_black_edge
+
+        normal = np.full((720, 1280, 3), 80, dtype=np.uint8)
+        self.assertIsNone(detect_clipped_black_edge(normal))
+
+        all_black = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertIsNone(detect_clipped_black_edge(all_black))
+
+        clipped = normal.copy()
+        clipped[:, -120:] = 0
+        self.assertEqual(detect_clipped_black_edge(clipped), "right")
+
+    def test_update_eta_computes_remaining_time_and_logs_periodically(self):
+        bot = SecretShopBot(DummyADB())
+        bot.stats["start_time"] = 1000.0
+        bot._eta_log_interval = 600.0
+
+        with patch("src.secret_shop_bot.time.time", return_value=1025.0), \
+             patch("src.secret_shop_bot.time.monotonic", return_value=200.0), \
+             patch("src.secret_shop_bot.logger.info") as mock_info:
+            bot._update_eta(completed=5, max_refresh_count=20)
+
+        self.assertEqual(bot.stats["estimated_remaining_seconds"], 75)
+        self.assertEqual(bot.stats["estimated_finish_time"], 1100.0)
+        self.assertTrue(
+            any("예상 남은 시간" in call.args[0] for call in mock_info.call_args_list),
+            mock_info.call_args_list,
+        )
+
+    def test_refresh_shop_retries_animation_frame_and_confirms_delayed_dialog(self):
+        bot = SecretShopBot(DummyADB())
+        bot._sleep = lambda *args, **kwargs: None
+
+        # Case 1: refresh button temporarily obscured by animation frame, succeeds on retry
+        with patch.object(bot, "_click_button", side_effect=[False, True, True]) as click_mock:
+            self.assertTrue(bot._refresh_shop())
+        self.assertEqual([c.args[0] for c in click_mock.call_args_list], ["refresh", "refresh", "refresh_confirm"])
+
+        # Case 2: delayed refresh_confirm appears during recovery before scroll reset
+        with patch.object(bot, "_refresh_shop", return_value=False), \
+             patch.object(bot, "_confirm_delayed_refresh_dialog", return_value=True) as confirm_mock, \
+             patch.object(bot, "_scroll_up") as scroll_mock:
+            self.assertTrue(bot._refresh_shop_with_recovery())
+        confirm_mock.assert_called_once()
+        scroll_mock.assert_not_called()
+
+    def test_refresh_shop_waits_for_dimmed_loading_screen_to_clear(self):
+        import numpy as np
+        bot = SecretShopBot(DummyADB())
+        bot._sleep = lambda *args, **kwargs: None
+
+        dimmed = np.full((720, 1280, 3), 16, dtype=np.uint8)
+        bright = np.full((720, 1280, 3), 55, dtype=np.uint8)
+        with patch.object(bot, "_click_button", side_effect=[False, False, False, True, True]) as click_mock, \
+             patch.object(bot, "_capture_screenshot", return_value=True), \
+             patch("src.secret_shop_bot.read_image", side_effect=[dimmed, dimmed, bright]):
+            self.assertTrue(bot._refresh_shop())
+        self.assertEqual(
+            [c.args[0] for c in click_mock.call_args_list],
+            ["refresh", "refresh", "refresh", "refresh", "refresh_confirm"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,6 +98,7 @@ class NodeProgressionBot(KnightRecruitmentBot):
                 raise _Stopped()
         self._check_stop()
         self.observer.validate_screen(screen)
+        self._check_clipped_edge(screen)
         self.last_screen = screen
         self._remember_evidence(screen)
         if self.diagnostic_capture:
