@@ -1,5 +1,6 @@
 """Unit and offline fixture regression tests for the minigame event."""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import MagicMock
 import numpy as np
 
 from src.event import ACTIVE_EVENT_ID, load_event_module
+from src.event.ports import EventRecognitionError
 from src.event.events.minigame import (
     MinigameAction,
     MinigameEventBot,
@@ -432,6 +434,27 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
         obs = self.observer.classify_frame(blank)
         self.assertEqual(obs.screen_state, MinigameScreenState.UNKNOWN)
 
+    def test_recovers_without_repeating_fever_input(self):
+        device = MagicMock()
+        wait = MagicMock()
+        device.capture_frame.side_effect = [None, np.empty(0), self.frames["fever_active_eng1"]]
+        observer = MinigameObserver(device, retry_wait=wait)
+        with self.assertLogs("src.event.events.minigame.observer", level="INFO") as logs:
+            self.assertTrue(observer.verify_fever_activated())
+        self.assertEqual(device.capture_frame.call_count, 3)
+        self.assertEqual(wait.call_count, 2)
+        self.assertIn("정상 복구", logs.output[-1])
+        device.tap.assert_not_called()
+
+    def test_classification_errors_do_not_trigger_recapture(self):
+        device = MagicMock()
+        device.capture_frame.return_value = self.frames["fever"]
+        observer = MinigameObserver(device)
+        observer.classify_frame = MagicMock(side_effect=EventRecognitionError("invalid layout"))
+        with self.assertRaisesRegex(EventRecognitionError, "invalid layout"):
+            observer.observe()
+        device.capture_frame.assert_called_once()
+
     def test_verify_fever_activated_detects_active_flame_border(self):
         fake_device = MagicMock()
         fake_device.capture_frame.side_effect = [self.frames["fever"], self.frames["fever_active_eng1"]]
@@ -448,6 +471,30 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
 
 
 class TestMinigameEventBot(unittest.TestCase):
+    def test_capture_failure_has_a_limit_and_never_uses_previous_frame(self):
+        device = MagicMock()
+        device.capture_frame.side_effect = [OSError("offline"), subprocess.TimeoutExpired("adb", 2), None]
+        clock = FakeClock()
+        bot = MinigameEventBot(device, clock=clock, sleeper=clock.advance)
+        bot.observer.last_screen = np.zeros((720, 1280, 3), dtype=np.uint8)
+        with self.assertLogs(level="WARNING") as logs:
+            result = bot.run()
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("offline", logs.output[0])
+        self.assertEqual(device.capture_frame.call_count, 3)
+        self.assertEqual(clock.now, 1.0)
+        device.tap.assert_not_called()
+
+    def test_stop_during_capture_retry_is_a_user_stop(self):
+        device = MagicMock()
+        device.capture_frame.return_value = None
+        bot = MinigameEventBot(device, sleeper=lambda _: bot.set_user_action("stop"))
+        with self.assertLogs(level="WARNING"):
+            result = bot.run()
+        self.assertEqual((result["status"], result["reason"]), ("stopped", "user_stopped"))
+        device.capture_frame.assert_called_once()
+        device.tap.assert_not_called()
+
     def test_resting_skips_fever_without_tapping_and_records_stat(self):
         clock = FakeClock(0.0)
         device = MagicMock()

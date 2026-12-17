@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -17,6 +19,8 @@ from .config import load_screen_layout
 from .models import MinigameObservation, MinigameScreenState
 
 DEFAULT_RESOURCE_ROOT = Path(__file__).resolve().parents[4]
+logger = logging.getLogger(__name__)
+CAPTURE_ATTEMPTS = 3
 
 
 class MinigameObserver:
@@ -27,8 +31,10 @@ class MinigameObserver:
         device: Optional[DeviceLike],
         layout: Optional[Dict[str, Any]] = None,
         resource_dir: Optional[Path] = None,
+        retry_wait: Callable[[float], None] = time.sleep,
     ) -> None:
         self.device = device
+        self.retry_wait = retry_wait
         self.layout = layout if layout is not None else load_screen_layout()
         self.resource_dir = Path(resource_dir) if resource_dir is not None else DEFAULT_RESOURCE_ROOT
         self.last_screen: Optional[np.ndarray] = None
@@ -452,11 +458,23 @@ class MinigameObserver:
         """Capture and classify the current minigame screen."""
         if self.device is None:
             raise EventRecognitionError("화면 캡처 장치가 설정되지 않았습니다.")
-        frame = self.device.capture_frame()
-        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
-            raise EventRecognitionError("장치에서 화면 프레임을 캡처하지 못했습니다.")
-        self.last_screen = frame
-        return self.classify_frame(frame, timestamp=time.monotonic())
+        for attempt in range(1, CAPTURE_ATTEMPTS + 1):
+            try:
+                frame = self.device.capture_frame()
+            except (OSError, subprocess.TimeoutExpired, cv2.error) as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+            else:
+                if isinstance(frame, np.ndarray) and frame.size:
+                    if attempt > 1:
+                        logger.info("미니게임 화면 캡처 정상 복구 (%d/%d)", attempt, CAPTURE_ATTEMPTS)
+                    self.last_screen = frame
+                    return self.classify_frame(frame, timestamp=time.monotonic())
+                reason = "빈 프레임" if frame is None else f"유효하지 않은 프레임 ({type(frame).__name__})"
+            logger.warning("미니게임 화면 캡처 실패 (%d/%d, %s): %s",
+                           attempt, CAPTURE_ATTEMPTS, type(self.device).__name__, reason)
+            if attempt < CAPTURE_ATTEMPTS:
+                self.retry_wait(0.5)
+        raise EventRecognitionError(f"장치에서 화면 프레임을 캡처하지 못했습니다. ({CAPTURE_ATTEMPTS}회 연속 실패)")
 
     def verify_fever_activated(
         self,

@@ -26,6 +26,11 @@ from .policy import MinigamePolicy
 
 logger = logging.getLogger(__name__)
 
+
+class _CaptureStopped(Exception):
+    """A stop request interrupted a capture retry inside an action."""
+
+
 MAIN_STATES = (
     MinigameScreenState.MAIN_ACTIVE,
     MinigameScreenState.MAIN_RESTING,
@@ -65,6 +70,7 @@ class MinigameEventBot:
             device=device,
             layout=self.layout,
             resource_dir=self.resource_dir,
+            retry_wait=self._wait_for_capture_retry,
         )
         self.executor = executor or MinigameExecutor(device=device, layout=self.layout)
         self.clock = clock or time.monotonic
@@ -268,6 +274,9 @@ class MinigameEventBot:
 
                 self._interruptible_sleep(self.config.poll_interval_sec)
 
+        except _CaptureStopped:
+            self.stats.status = "stopped"
+            self.stats.reason = "user_stopped"
         except EventEndedError as exc:
             logger.info("%s", exc)
             self.stats.status = "stopped"
@@ -581,6 +590,13 @@ class MinigameEventBot:
                 self._interruptible_sleep(self.config.mission_tap_interval_sec)
         self.stats.mission_claims += 1
         logger.info("우상단 미션 박스를 %d회 클릭했습니다.", tap_count)
+
+    def _wait_for_capture_retry(self, delay: float) -> None:
+        self._interruptible_sleep(delay)
+        if not self._wait_if_paused():
+            raise _CaptureStopped()
+        if self._is_event_ended():
+            raise EventEndedError("이벤트 종료 시각이 지나 자동화를 중지합니다.")
 
     def _wait_if_paused(self) -> bool:
         while self.paused and self.user_action != "stop":
