@@ -122,18 +122,6 @@ class MinigameObserver:
         return int(mask.sum())
 
     @staticmethod
-    def _count_cost_yellow_pixels(roi_bgr: np.ndarray) -> int:
-        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
-        mask = (hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 38) & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 150)
-        return int(mask.sum())
-
-    @staticmethod
-    def _count_cost_red_pixels(roi_bgr: np.ndarray) -> int:
-        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
-        mask = ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 168)) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 120)
-        return int(mask.sum())
-
-    @staticmethod
     def _count_challenge_green_pixels(roi_bgr: np.ndarray) -> int:
         hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
         mask = (hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 85) & (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 80)
@@ -298,15 +286,6 @@ class MinigameObserver:
                 )
 
         if upgrade_corner_ok and not (chest_ok and coin_ok):
-            cost_cfg = color_regions.get("upgrade_first_cost")
-            if cost_cfg:
-                cost_roi = self._crop(norm, cost_cfg["roi"])
-                red_px = self._count_cost_red_pixels(cost_roi)
-                yellow_px = self._count_cost_yellow_pixels(cost_roi)
-                min_red = int(cost_cfg.get("min_red_pixels", 35))
-                details["upgrade_cost_red_px"] = red_px
-                details["upgrade_cost_yellow_px"] = yellow_px
-                details["first_upgrade_red_cost"] = (red_px >= min_red) and (red_px >= yellow_px)
             return MinigameObservation(
                 screen_state=MinigameScreenState.UPGRADE_OPEN,
                 confirm_button_pos=self._point("upgrade_first_button"),

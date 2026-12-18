@@ -84,10 +84,6 @@
       "roi": [18, 415, 34, 34],
       "min_pixels": 80
     },
-    "upgrade_first_cost": {
-      "roi": [111, 616, 97, 26],
-      "min_red_pixels": 35
-    },
     "upgrade_first_card": {
       "roi": [46, 360, 206, 300],
       "min_change_diff": 8.0

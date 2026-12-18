@@ -360,7 +360,7 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
                 if key in ("main", "fever_active_eng1"):
                     self.assertFalse(obs.upgrade_new_badge)
                 if key == "upgradelist":
-                    self.assertFalse(obs.details.get("first_upgrade_red_cost"))
+                    self.assertEqual(obs.confirm_button_pos, (148, 628))
                 if key in ("challenge_main_en", "challenge_main_ko", "main_eng1", "main_eng2"):
                     self.assertTrue(obs.challenge_ready)
                     self.assertEqual(obs.challenge_button_pos, (640, 130))
@@ -402,17 +402,17 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
         self.assertFalse(obs.details.get("popup_challenge_ready"))
         self.assertEqual(obs.confirm_button_pos, (640, 692))
 
-    def test_upgrade_red_cost_and_card_change_detection(self):
+    def test_cost_color_alone_does_not_change_card(self):
         frame = self.frames["upgradelist"].copy()
-        # Simulate unaffordable red cost text inside leftmost upgrade pill (111, 616, 97, 26)
+        # Simulate red cost text inside leftmost upgrade pill (111, 616, 97, 26)
         frame[620:638, 130:195] = (30, 30, 220)
         obs = self.observer.classify_frame(frame)
         self.assertEqual(obs.screen_state, MinigameScreenState.UPGRADE_OPEN)
-        self.assertTrue(obs.details.get("first_upgrade_red_cost"))
+        self.assertNotIn("first_upgrade_red_cost", obs.details)
 
         before_card = self.observer.extract_first_upgrade_card(self.frames["upgradelist"])
         same_card = self.observer.extract_first_upgrade_card(self.frames["upgradelist"].copy())
-        shifted_card = self.observer.extract_first_upgrade_card(frame)
+        self.assertFalse(self.observer.card_changed(before_card, self.observer.extract_first_upgrade_card(frame)))
         self.assertFalse(self.observer.card_changed(before_card, same_card))
         # Also test full card replacement (e.g. shifting next card into leftmost slot)
         replaced = self.frames["upgradelist"].copy()
@@ -468,6 +468,22 @@ class TestMinigameObserverLanguageIndependent(unittest.TestCase):
                 sleeper=clock.advance,
             )
         )
+
+
+def scripted_upgrade_observer(sequence, bot):
+    """Advance to the timeout when the script marks an unresponsive card."""
+    def observe():
+        try:
+            obs = next(sequence)
+        except StopIteration:
+            bot.set_user_action("stop")
+            return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+        unchanged = obs.details.get("unchanged", False)
+        if unchanged:
+            bot.clock.advance(bot.config.upgrade_effect_timeout_sec)
+        bot.observer.card_changed.return_value = not unchanged
+        return obs
+    return observe
 
 
 class TestMinigameEventBot(unittest.TestCase):
@@ -835,7 +851,7 @@ class TestMinigameEventBot(unittest.TestCase):
         self.assertEqual(stats["fever_rest_skips"], 1)
         self.assertEqual(stats["mission_claims"], 1)
 
-    def test_auto_upgrade_performs_upgrades_until_red_cost_then_closes(self):
+    def test_auto_upgrade_confirms_change_then_stops_on_unchanged_card(self):
         clock = FakeClock(0.0)
         device = MagicMock()
         observer = MagicMock()
@@ -856,29 +872,84 @@ class TestMinigameEventBot(unittest.TestCase):
 
         observations = iter([
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
             MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),  # brief effect transition
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=False),
         ])
-        observer.card_changed.return_value = True
 
-        def next_obs():
-            try:
-                return next(observations)
-            except StopIteration:
-                bot.set_user_action("stop")
-                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
-
-        observer.observe.side_effect = next_obs
+        observer.observe.side_effect = scripted_upgrade_observer(observations, bot)
         stats = bot.run()
 
         executor.open_upgrade.assert_called_once()
-        executor.tap_first_upgrade.assert_called_once()
+        self.assertEqual(executor.tap_first_upgrade.call_count, 2)
         executor.close_upgrade.assert_called_once()
         self.assertEqual(stats["upgrades_completed"], 1)
         self.assertEqual(stats["status"], "stopped")
+
+    def test_temporary_effect_and_unknown_frame_do_not_confirm_upgrade(self):
+        clock = FakeClock()
+        observer = MagicMock()
+        executor = MagicMock()
+        bot = MinigameEventBot(MagicMock(), observer=observer, executor=executor,
+                               clock=clock, sleeper=clock.advance)
+        drawer = MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN,
+                                     details={"first_upgrade_red_cost": True})
+        effect = MinigameObservation(screen_state=MinigameScreenState.UNKNOWN)
+        main = MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
+        observer.observe.side_effect = lambda: main if executor.close_upgrade.called else (
+            effect if clock.now == 0 else drawer)
+        observer.card_changed.side_effect = lambda before, after: clock.now < 1
+        bot._handle_perform_upgrade(drawer)
+        self.assertAlmostEqual(clock.now, 3.5)
+        self.assertEqual(bot.stats.upgrades_completed, 0)
+        executor.tap_first_upgrade.assert_called_once()
+        executor.close_upgrade.assert_called_once()
+
+    def test_real_card_replacement_must_survive_full_second(self):
+        with np.load(FIXTURE_PATH) as frames:
+            original = frames["upgradelist"].copy()
+        original[620:638, 130:195] = (30, 30, 220)
+        changed = original.copy()
+        changed[360:660, 46:252] = original[360:660, 252:458]
+        for persistent in (False, True):
+            with self.subTest(persistent=persistent):
+                device = MagicMock()
+                clock = FakeClock()
+                executor = MagicMock()
+                bot = MinigameEventBot(device, executor=executor, clock=clock, sleeper=clock.advance)
+                def capture():
+                    if executor.close_upgrade.called:
+                        with np.load(FIXTURE_PATH) as frames:
+                            return frames["main"]
+                    if executor.tap_first_upgrade.called and (persistent or clock.now < 1):
+                        return changed
+                    return original
+                device.capture_frame.side_effect = capture
+                bot._handle_perform_upgrade(bot._observe())
+                self.assertEqual(bot.stats.upgrades_completed, int(persistent))
+                self.assertEqual(executor.tap_first_upgrade.call_count, 2 if persistent else 1)
+                self.assertAlmostEqual(clock.now, 4.5 if persistent else 3.5)
+                executor.close_upgrade.assert_called_once()
+
+    def test_upgrade_popup_during_confirmation_is_not_counted_or_closed(self):
+        clock = FakeClock()
+        observer = MagicMock()
+        executor = MagicMock()
+        bot = MinigameEventBot(MagicMock(), observer=observer, executor=executor,
+                               clock=clock, sleeper=clock.advance)
+        drawer = MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN)
+        popup = MinigameObservation(screen_state=MinigameScreenState.REWARD_POPUP)
+        observer.observe.side_effect = [drawer, popup]
+        observer.card_changed.return_value = True
+        bot._handle_perform_upgrade(drawer)
+        self.assertEqual(clock.now, 1.0)
+        self.assertIs(bot._pending_observation, popup)
+        self.assertEqual(bot.stats.upgrades_completed, 0)
+        executor.tap_first_upgrade.assert_called_once()
+        executor.close_upgrade.assert_not_called()
 
     def test_auto_upgrade_closes_when_card_unchanged_after_tap(self):
         clock = FakeClock(0.0)
@@ -906,7 +977,7 @@ class TestMinigameEventBot(unittest.TestCase):
             nonlocal step
             step += 1
             if step <= 5:
-                return MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False})
+                return MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN)
             bot.set_user_action("stop")
             return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
 
@@ -977,7 +1048,8 @@ class TestMinigameEventBot(unittest.TestCase):
                 upgrade_button_pos=(66, 456),
                 bag_button_pos=(892, 650),
             ),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             MinigameObservation(
                 screen_state=MinigameScreenState.BAG_FULL,
                 bag_full_indicator=True,
@@ -994,14 +1066,7 @@ class TestMinigameEventBot(unittest.TestCase):
             MinigameObservation(screen_state=MinigameScreenState.MAIN_FEVER_ACTIVE, fever_ready=False),
         ])
 
-        def next_obs():
-            try:
-                return next(observations)
-            except StopIteration:
-                bot.set_user_action("stop")
-                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
-
-        observer.observe.side_effect = next_obs
+        observer.observe.side_effect = scripted_upgrade_observer(observations, bot)
         observer.verify_fever_activated.return_value = True
         stats = bot.run()
 
@@ -1031,9 +1096,10 @@ class TestMinigameEventBot(unittest.TestCase):
         )
 
         observations = iter([
-            # 1) Open upgrade -> red cost -> closes and enters 2-sell wait
+            # 1) Open upgrade -> no change -> closes and enters 2-sell wait
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True),
             # 2) Empty bag check (must NOT count toward retry sells)
             MinigameObservation(screen_state=MinigameScreenState.BAG_FULL, bag_full_indicator=True, upgrade_available=True, bag_button_pos=(892, 650)),
@@ -1048,18 +1114,12 @@ class TestMinigameEventBot(unittest.TestCase):
             MinigameObservation(screen_state=MinigameScreenState.BAG_FULL, bag_full_indicator=True, upgrade_available=True, bag_button_pos=(892, 650)),
             MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": True}),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=False),
         ])
 
-        def next_obs():
-            try:
-                return next(observations)
-            except StopIteration:
-                bot.set_user_action("stop")
-                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
-
-        observer.observe.side_effect = next_obs
+        observer.observe.side_effect = scripted_upgrade_observer(observations, bot)
         stats = bot.run()
 
         self.assertEqual(stats["bag_clears"], 2)
@@ -1089,21 +1149,15 @@ class TestMinigameEventBot(unittest.TestCase):
 
         observations = iter([
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_button_pos=(66, 456)),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True),
             MinigameObservation(screen_state=MinigameScreenState.BAG_FULL, bag_full_indicator=True, upgrade_available=True, upgrade_new_badge=True, bag_button_pos=(892, 650)),
             MinigameObservation(screen_state=MinigameScreenState.BAG_OPEN, details={"sell_button_active": True}),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, upgrade_available=True, upgrade_new_badge=True),
         ])
 
-        def next_obs():
-            try:
-                return next(observations)
-            except StopIteration:
-                bot.set_user_action("stop")
-                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
-
-        observer.observe.side_effect = next_obs
+        observer.observe.side_effect = scripted_upgrade_observer(observations, bot)
         stats = bot.run()
 
         self.assertEqual(stats["bag_clears"], 1)
@@ -1321,7 +1375,7 @@ class TestMinigameEventBot(unittest.TestCase):
 
         # 2) Full bot test with N=2 cycles:
         #    - 2 individual upgrades inside 1 visit (= 1 cycle) MUST keep challenge locked
-        #    - 0-upgrade immediate-red visit MUST NOT increment cycle count
+        #    - 0-upgrade unchanged visit MUST NOT increment cycle count
         #    - 2nd upgrade visit with >=1 upgrade (= 2nd cycle) unlocks challenge
         clock = FakeClock(0.0)
         device = MagicMock()
@@ -1363,50 +1417,45 @@ class TestMinigameEventBot(unittest.TestCase):
             fail_obs,
             # Returned to main with challenge still showing 4 green lights; should NOT open challenge
             main_ready,
-            # Cycle 1: performs 2 individual upgrades inside a single visit -> closes at red cost
+            # Cycle 1: performs 2 individual upgrades inside a single visit -> closes when the card stops changing
             main_ready_with_upgrade,
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
             MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
             MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             # Back on main after Cycle 1 (2 upgrades, 1 cycle): challenge MUST still stay locked
             main_ready,
             # Sell bag to unlock next upgrade check
             bag_full_obs,
             bag_open_obs,
             main_ready,
-            # Empty visit: opens drawer and immediately sees red cost (0 upgrades) -> MUST NOT count as a cycle
+            # Empty visit: opens drawer and immediately sees no change (0 upgrades) -> MUST NOT count as a cycle
             main_ready_with_upgrade,
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             main_ready,
             # Sell bag again to unlock upgrade check
             bag_full_obs,
             bag_open_obs,
             main_ready,
-            # Cycle 2: performs 1 upgrade -> closes at red cost -> completes 2nd cycle -> unlocks challenge
+            # Cycle 2: performs 1 upgrade -> closes when the card stops changing -> completes 2nd cycle -> unlocks challenge
             main_ready_with_upgrade,
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
             MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             # Back on main after Cycle 2: challenge should now reopen!
             main_ready,
             MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_OPEN, challenge_ready=True, confirm_button_pos=(640, 632), details={"popup_challenge_ready": True}),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=False),
         ])
-        observer.card_changed.return_value = True
 
-        def next_obs():
-            try:
-                return next(seq)
-            except StopIteration:
-                bot.set_user_action("stop")
-                return MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE)
-
-        observer.observe.side_effect = next_obs
+        observer.observe.side_effect = scripted_upgrade_observer(seq, bot)
         stats = bot.run()
 
         self.assertEqual(stats["challenges_failed"], 1)
@@ -1436,27 +1485,20 @@ class TestMinigameEventBot(unittest.TestCase):
             clock=clock,
             sleeper=clock.advance,
         )
-        observer.card_changed.return_value = True
         main_ready = MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=True, challenge_button_pos=(640, 130))
         seq = iter([
             MinigameObservation(screen_state=MinigameScreenState.CHALLENGE_FAILED, confirm_button_pos=(580, 516)),
             MinigameObservation(screen_state=MinigameScreenState.MAIN_ACTIVE, challenge_ready=True, upgrade_available=True, upgrade_button_pos=(66, 456)),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
             MinigameObservation(screen_state=MinigameScreenState.UNKNOWN),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": False}),
-            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"first_upgrade_red_cost": True}),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN),
+            MinigameObservation(screen_state=MinigameScreenState.UPGRADE_OPEN, details={"unchanged": True}),
             main_ready,
             main_ready,
         ])
 
-        def next_obs():
-            try:
-                return next(seq)
-            except StopIteration:
-                bot.set_user_action("stop")
-                return main_ready
-
-        observer.observe.side_effect = next_obs
+        observer.observe.side_effect = scripted_upgrade_observer(seq, bot)
         stats = bot.run()
 
         self.assertEqual(stats["challenges_failed"], 1)

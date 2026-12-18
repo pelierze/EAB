@@ -427,62 +427,50 @@ class MinigameEventBot:
         for _ in range(self.config.max_upgrades_per_visit):
             if self.user_action == "stop" or self.paused:
                 return
-            if current_obs.details.get("first_upgrade_red_cost", False):
-                logger.info("업그레이드 비용 부족(빨간색 표시)으로 업그레이드 창을 닫습니다.")
-                self._close_upgrade_and_backoff()
-                return
-
-            before_card = self.observer.extract_first_upgrade_card(getattr(self.observer, "last_screen", None))
+            before_card = self.observer.extract_first_upgrade_card(self.observer.last_screen)
             self.executor.tap_first_upgrade(current_obs)
-
             deadline = self.clock() + self.config.upgrade_effect_timeout_sec
-            saw_transition = False
-            upgraded = False
+            confirm_at = None
 
             while True:
                 if self.user_action == "stop" or self.paused:
                     return
                 latest = self._observe()
-                if latest.screen_state in (MinigameScreenState.REWARD_POPUP, MinigameScreenState.CONFIRM_POPUP):
-                    self._pending_observation = latest
+                if self.user_action == "stop" or self.paused:
                     return
-                if latest.screen_state != MinigameScreenState.UPGRADE_OPEN:
-                    saw_transition = True
-                else:
-                    after_card = self.observer.extract_first_upgrade_card(getattr(self.observer, "last_screen", None))
-                    changed = bool(self.observer.card_changed(before_card, after_card))
-                    if saw_transition or changed:
-                        self._interruptible_sleep(self.UPGRADE_SETTLE_DELAY_SEC)
-                        if self.user_action == "stop" or self.paused:
-                            return
-                        latest = self._observe()
-                        if latest.screen_state in (
-                            MinigameScreenState.REWARD_POPUP,
-                            MinigameScreenState.CONFIRM_POPUP,
-                        ):
-                            self._pending_observation = latest
-                            return
+                now = self.clock()
+                if latest.screen_state == MinigameScreenState.UPGRADE_OPEN:
+                    card = self.observer.extract_first_upgrade_card(self.observer.last_screen)
+                    if not self.observer.card_changed(before_card, card):
+                        confirm_at = None
+                    elif confirm_at is None:
+                        confirm_at = now + self.UPGRADE_SETTLE_DELAY_SEC
+                    elif now >= confirm_at:
                         self.stats.upgrades_completed += 1
                         self._upgrades_in_current_cycle += 1
                         logger.info("업그레이드 1회를 완료했습니다. (누적 %d회)", self.stats.upgrades_completed)
-                        if latest.screen_state != MinigameScreenState.UPGRADE_OPEN:
-                            self._pending_observation = latest
-                            if latest.screen_state in MAIN_STATES:
-                                self._complete_upgrade_cycle_if_needed()
-                            return
                         current_obs = latest
-                        upgraded = True
                         break
-
-                now = self.clock()
-                if now >= deadline:
-                    logger.info("업그레이드 반응이 없어(비용 부족) 업그레이드 창을 닫습니다.")
-                    self._close_upgrade_and_backoff()
+                elif latest.screen_state == MinigameScreenState.UNKNOWN:
+                    confirm_at = None
+                else:
+                    self._pending_observation = latest
+                    if latest.screen_state in MAIN_STATES:
+                        self._complete_upgrade_cycle_if_needed()
                     return
-                self._interruptible_sleep(min(self.TRANSITION_POLL_SLICE_SEC, max(0.0, deadline - now)))
 
-            if not upgraded:
-                return
+                # A change first seen near the deadline still needs a full second to settle.
+                if confirm_at is not None:
+                    self._interruptible_sleep(confirm_at - now)
+                elif now >= deadline:
+                    if latest.screen_state == MinigameScreenState.UPGRADE_OPEN:
+                        logger.info("업그레이드 카드 변화가 유지되지 않아 창을 닫습니다.")
+                        self._close_upgrade_and_backoff()
+                    else:
+                        self._pending_observation = latest
+                    return
+                else:
+                    self._interruptible_sleep(min(self.TRANSITION_POLL_SLICE_SEC, deadline - now))
 
         self._close_upgrade_and_backoff()
 
