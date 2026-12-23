@@ -245,3 +245,49 @@ def summarize_skipped(doc):
         "skipped_heroes_total": sum(hero_counts.values()),
         "hero_codes": hero_codes,
     }
+
+
+INGAME_SUBSTAT_WEIGHTS = {
+    "AttackPercent": 1.0,
+    "DefensePercent": 1.0,
+    "HealthPercent": 1.0,
+    "EffectivenessPercent": 1.0,
+    "EffectResistancePercent": 1.0,
+    "Speed": 2.0,
+    "CriticalHitChancePercent": 1.6,
+    "CriticalHitDamagePercent": 8.0 / 7.0,
+    "Attack": 0.1,
+    "Health": 0.02,
+    "Defense": 0.15,
+}
+
+
+def _base_equipment_score(level, enhance):
+    level = int(level or 0)
+    enhance = int(enhance or 0)
+    if level >= 88:
+        max_base = 26.0
+    elif level >= 85:
+        max_base = 25.0
+    elif level >= 78:
+        max_base = 24.0
+    elif level >= 75:
+        max_base = 23.0
+    elif level >= 70:
+        max_base = 22.0
+    else:
+        max_base = max(0.0, round(level * 0.28))
+    if enhance >= 15:
+        return max_base
+    return max_base * (0.2 + 0.04 * max(0, enhance))
+
+
+def ingame_equipment_score(item):
+    """Estimate Epic Seven's in-game Equipment Score for GUI display only."""
+    score = _base_equipment_score(item.get("level", 0), item.get("enhance", 0))
+    for sub in item.get("substats") or ():
+        weight = INGAME_SUBSTAT_WEIGHTS.get(sub.get("type"), 0.0)
+        val = sub.get("value", 0)
+        if isinstance(val, (int, float)) and math.isfinite(val):
+            score += val * weight
+    return int(round(score))

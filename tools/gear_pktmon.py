@@ -202,6 +202,93 @@ def stitch_boundary(verified_parts, boundary_parts):
     return bytes(cur)
 
 
+PLAYER_EXES = frozenset(("hd-player.exe", "epicseven.exe", "epic7.exe"))
+
+
+def process_exe_name(pid):
+    """Return the lowercase executable basename for a live Windows PID, or None."""
+    if os.name != "nt" or not isinstance(pid, int) or not 0 < pid < 2**32:
+        return None
+    kernel = c.windll.kernel32
+    kernel.OpenProcess.restype = c.c_void_p
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        name = c.create_unicode_buffer(32768)
+        size = c.c_ulong(len(name))
+        if not kernel.QueryFullProcessImageNameW(c.c_void_p(handle), 0, name, c.byref(size)):
+            return None
+        return Path(name.value).name.lower() or None
+    except (OSError, ValueError):
+        return None
+    finally:
+        kernel.CloseHandle(c.c_void_p(handle))
+
+
+def _player_alive(pid):
+    """Return True if pid is a live supported game player process."""
+    if os.name != "nt" or not isinstance(pid, int) or not 0 < pid < 2**32:
+        return False
+    kernel = c.windll.kernel32
+    kernel.OpenProcess.restype = c.c_void_p
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)
+    if not handle:
+        return False
+    try:
+        name = c.create_unicode_buffer(32768)
+        size = c.c_ulong(len(name))
+        if not kernel.QueryFullProcessImageNameW(c.c_void_p(handle), 0, name, c.byref(size)):
+            return False
+        if Path(name.value).name.lower() not in PLAYER_EXES:
+            return False
+        return kernel.WaitForSingleObject(c.c_void_p(handle), 0) == 258  # WAIT_TIMEOUT
+    except (OSError, ValueError):
+        return False
+    finally:
+        kernel.CloseHandle(c.c_void_p(handle))
+
+
+def dynamic_flows(locked_pid=None, exe_cache=None, allow_lock=True):
+    """Snapshot flows for a dynamically tracked game player on optimizer ports."""
+    cache = {} if exe_cache is None else exe_cache
+    by_owner = {}
+    for table in tcp_rows():
+        owner = struct.unpack_from('<I', table, 20)[0]
+        src = struct.unpack_from('!H', table, 16)[0]
+        if src in PORTS:
+            dst = struct.unpack_from('!H', table, 8)[0]
+            by_owner.setdefault(owner, set()).add((table[12:16] + table[4:8], src, dst))
+    game_owners = []
+    for owner in by_owner:
+        if owner not in cache:
+            cache[owner] = process_exe_name(owner)
+        if cache[owner] in PLAYER_EXES:
+            game_owners.append(owner)
+    all_flows = set().union(*by_owner.values()) if by_owner else set()
+    if locked_pid is not None:
+        if (locked_pid in by_owner and locked_pid in game_owners) or _player_alive(locked_pid):
+            current = by_owner.get(locked_pid, set())
+            foreign = set()
+            for owner, flows in by_owner.items():
+                if owner != locked_pid:
+                    foreign.update(flows)
+            return current, foreign, locked_pid
+        cache.pop(locked_pid, None)
+        if not allow_lock:
+            return set(), all_flows, locked_pid
+        locked_pid = None
+    if allow_lock and len(game_owners) == 1:
+        locked_pid = game_owners[0]
+        current = by_owner[locked_pid]
+        foreign = set()
+        for owner, flows in by_owner.items():
+            if owner != locked_pid:
+                foreign.update(flows)
+        return current, foreign, locked_pid
+    return set(), all_flows, locked_pid
+
+
 @contextmanager
 def player_process(pid):
     if not 0 < pid < 2**32:
@@ -216,8 +303,8 @@ def player_process(pid):
         size = c.c_ulong(len(name))
         if not kernel.QueryFullProcessImageNameW(c.c_void_p(handle), 0, name, c.byref(size)):
             raise RuntimeError("unknown player")
-        if Path(name.value).name.lower() != "hd-player.exe":
-            raise RuntimeError("expected BlueStacks player")
+        if Path(name.value).name.lower() not in PLAYER_EXES:
+            raise RuntimeError("expected supported game player")
 
         def alive():
             return kernel.WaitForSingleObject(c.c_void_p(handle), 0) == 258  # WAIT_TIMEOUT
@@ -251,10 +338,17 @@ class Responses:
         self.boundary_total = 0
         self.boundary_segments = 0
         self.boundary_conflicts = set()
+        self.locked_pid = None
+        self._exe_cache = {}
 
     def refresh(self, pid):
-        current = player_flows(pid)
-        foreign = foreign_flows(pid)
+        if pid is None:
+            current, foreign, self.locked_pid = dynamic_flows(
+                self.locked_pid, self._exe_cache, allow_lock=(self.first_at is None)
+            )
+        else:
+            current = player_flows(pid)
+            foreign = foreign_flows(pid)
         stamp = time.time_ns() // 100 + 116444736000000000
         self.saw_connection |= bool(current)
         if self.windows and stamp <= self.windows[-1][2]:
@@ -408,7 +502,7 @@ def record(pid, responses, monitor, consumer, stop, recording, alive):
 def capture(pid, log, *, dry_run=False, ready=None, stop=None, recording=None):
     responses = Responses()
     consumer = None
-    with (nullcontext() if dry_run else player_process(pid)) as alive:
+    with (nullcontext(lambda: True) if dry_run or pid is None else player_process(pid)) as alive:
         try:
             with session(dry_run) as (name, monitor):
                 if not dry_run:

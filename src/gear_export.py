@@ -1,4 +1,4 @@
-"""User-initiated EAB export for a single BlueStacks instance."""
+"""User-initiated EAB export for BlueStacks or STOVE PC client."""
 from collections import Counter
 import csv
 import ctypes
@@ -22,7 +22,13 @@ from tools import gear_pktmon
 from . import i18n
 from .gear_access import RegistrationError, ensure_registered, post_gear
 from .gear_catalog_sync import refresh_catalog
-from .gear_format import active_set_labels_ko, hero_display_name, optimizer_export, summarize_skipped
+from .gear_format import (
+    active_set_labels_ko,
+    hero_display_name,
+    ingame_equipment_score,
+    optimizer_export,
+    summarize_skipped,
+)
 
 
 def tr(ko, en):
@@ -33,12 +39,25 @@ def admin():
     return os.name == "nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
 
 
-def players():
+STOVE_EXES = frozenset(("epicseven.exe", "epic7.exe"))
+PLAYER_EXES_LOWER = frozenset(("hd-player.exe", *STOVE_EXES))
+
+
+def player_entries():
     result = subprocess.run(
-        [str(gear_pktmon.SYSTEM / "tasklist.exe"), "/FI", "IMAGENAME eq HD-Player.exe", "/FO", "CSV", "/NH"],
+        [str(gear_pktmon.SYSTEM / "tasklist.exe"), "/FO", "CSV", "/NH"],
         capture_output=True, timeout=6, creationflags=gear_pktmon.HIDDEN, check=True)
-    return [int(row[1]) for row in csv.reader(result.stdout.decode("ascii", "ignore").splitlines())
-            if len(row) > 1 and row[0].lower() == "hd-player.exe" and row[1].isdigit()]
+    entries = []
+    for row in csv.reader(result.stdout.decode("ascii", "ignore").splitlines()):
+        if len(row) > 1 and row[1].isdigit():
+            exe = row[0].lower()
+            if exe in PLAYER_EXES_LOWER:
+                entries.append((int(row[1]), exe))
+    return entries
+
+
+def players():
+    return [pid for pid, _ in player_entries()]
 
 
 def local_player(serial):
@@ -197,12 +216,19 @@ def collect(controller, options, stop, cancelled, post):
             return
         refresh_catalog()
         running = players()
-        pid = local_player(serial)
-        if pid not in running:
-            if automatic or len(running) != 1:
+        if automatic:
+            pid = local_player(serial)
+            if pid not in running:
                 post("player", None)
                 return
-            pid = running[0]
+        elif len(running) > 1:
+            post("player", None)
+            return
+        elif len(running) == 1:
+            exe = gear_pktmon.process_exe_name(running[0])
+            pid = None if exe in STOVE_EXES else running[0]
+        else:
+            pid = None
 
         def ready(deadline):
             post("ready", deadline)
@@ -288,7 +314,7 @@ ERRORS = {
     **VALIDATION_ERRORS,
     "no_packets": ("1분 동안 게임 연결을 찾지 못했습니다. 재실행 후 타이틀 화면을 눌러 로비까지 진입하세요.", "No game connection in 60 seconds. Tap the title screen after restart and enter the lobby."),
     "no_events": ("게임 연결은 확인했지만 Windows에서 응답을 수집하지 못했습니다. 게임이 로비까지 진입했는지 확인하세요.", "Game connection detected, but Windows captured no response. Check that you reached the lobby."),
-    "unverified_flow": ("선택한 블루스택의 응답인지 확인하지 못했습니다. 다른 인스턴스를 닫고 다시 시도하세요.", "Could not verify the selected BlueStacks connection. Close other instances and retry."),
+    "unverified_flow": ("선택한 블루스택 또는 STOVE PC 클라이언트의 응답인지 확인하지 못했습니다. 다른 게임 클라이언트를 닫고 다시 시도하세요.", "Could not verify the selected BlueStacks or STOVE PC client connection. Close other game clients and retry."),
     "save": ("EAB의 gears 폴더에 쓸 수 없습니다. 쓰기 권한을 확인하세요.", "Cannot write to the EAB gears folder."),
     "format": ("변환 가능한 장비가 없습니다.", "No compatible equipment found."),
     "signature": ("서명 또는 중복 요청 오류입니다. Windows 시각을 동기화하고 새로 수집하세요.",
@@ -301,36 +327,121 @@ ERRORS = {
                "Could not connect to the decode server (gear.dpadpa.com). Check your internet and firewall settings."),
     "limit": ("요청 크기 또는 사용량 제한입니다. 잠시 후 다시 시도하세요.", "Size or rate limit reached. Try later."),
     "admin": ("관리자 권한이 필요합니다.", "Administrator privileges required."),
-    "player": ("블루스택 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요.", "Run one BlueStacks instance or check its local ADB connection."),
+    "player": ("블루스택 또는 STOVE PC 클라이언트를 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요.", "Run only one BlueStacks or STOVE PC client instance, or check its local ADB connection."),
     "busy": ("다른 수집 세션이 있거나 지원되지 않는 Windows 환경입니다.", "Another session is active or this Windows configuration is unsupported."),
     "login": ("로그인 응답이 없습니다. 수집 시작 후 게임을 다시 실행하세요.", "No login response. Restart the game after starting collection."),
     "storage": ("창고 응답을 확인하지 못했습니다. 창고를 열고 로딩이 끝난 뒤 수집을 종료하세요.", "Let equipment storage finish loading before ending collection."),
     "restart": ("게임 재실행에 실패했습니다. 직접 재실행으로 다시 시도하세요.", "Game restart failed. Retry with manual restart."),
     "cleanup": ("캡처 정리를 확인할 수 없어 전송하지 않았습니다. 다른 진단 도구를 중지하지 말고 Pktmon 상태와 필터를 확인하세요.", "Cleanup unconfirmed. Nothing was sent. Check Pktmon status and filters without stopping other diagnostics."),
     "mixed": ("서로 맞지 않는 데이터입니다. 한 계정으로 다시 시도하세요.", "Inconsistent records. Retry with one account."),
-    "failure": ("장비 추출에 실패했습니다. 블루스택 연결과 Windows 권한을 확인하세요.", "Export failed. Check BlueStacks and Windows permissions."),
+    "failure": ("장비 추출에 실패했습니다. 블루스택/STOVE PC 클라이언트 연결과 Windows 권한을 확인하세요.", "Export failed. Check BlueStacks/STOVE PC client and Windows permissions."),
 }
 
 
 class GearList:
+    COLUMNS = (
+        "set", "gear", "rank", "level", "enhance", "main_stat", "main_val",
+        "att_p", "att", "spd", "cri", "cdmg", "hp_p", "hp", "def_p", "def", "eff", "res",
+        "score", "owner", "storage", "locked", "id",
+    )
+    WIDTHS = (
+        62, 58, 52, 42, 42, 74, 58,
+        46, 46, 40, 46, 46, 46, 48, 46, 46, 46, 46,
+        52, 130, 46, 42, 95,
+    )
+    SUBSTAT_COLS = {
+        "AttackPercent": "att_p",
+        "Attack": "att",
+        "Speed": "spd",
+        "CriticalHitChancePercent": "cri",
+        "CriticalHitDamagePercent": "cdmg",
+        "HealthPercent": "hp_p",
+        "Health": "hp",
+        "DefensePercent": "def_p",
+        "Defense": "def",
+        "EffectivenessPercent": "eff",
+        "EffectResistancePercent": "res",
+    }
+    NUMERIC_COLS = frozenset((
+        "level", "enhance", "main_val", "score", "id", *SUBSTAT_COLS.values(),
+    ))
+    DESC_FIRST_COLS = frozenset((
+        "level", "enhance", "score", *SUBSTAT_COLS.values(),
+    ))
+
     def __init__(self, parent):
         self.frame = ttk.Frame(parent)
         self.summary = ttk.Label(self.frame)
         self.summary.pack(anchor="w", pady=(0, 4))
-        columns = ("id", "gear", "set", "level", "enhance", "main", "owner", "storage")
-        self.table = ttk.Treeview(self.frame, columns=columns, show="headings", height=6, selectmode="browse")
-        scroll = ttk.Scrollbar(self.frame, command=self.table.yview)
-        self.table.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.table.pack(fill="both", expand=True)
-        for key, width in zip(columns, (105, 90, 115, 55, 65, 200, 190, 75)):
-            self.table.column(key, width=width, minwidth=40, anchor="center")
+        grid = ttk.Frame(self.frame)
+        grid.pack(fill="both", expand=True)
+        grid.rowconfigure(0, weight=1)
+        grid.columnconfigure(0, weight=1)
+        self.table = ttk.Treeview(
+            grid, columns=self.COLUMNS, show="headings", height=14, selectmode="browse"
+        )
+        vscroll = ttk.Scrollbar(grid, orient="vertical", command=self.table.yview)
+        hscroll = ttk.Scrollbar(grid, orient="horizontal", command=self.table.xview)
+        self.table.configure(yscrollcommand=vscroll.set, xscrollcommand=hscroll.set)
+        self.table.grid(row=0, column=0, sticky="nsew")
+        vscroll.grid(row=0, column=1, sticky="ns")
+        hscroll.grid(row=1, column=0, sticky="ew")
+        for key, width in zip(self.COLUMNS, self.WIDTHS):
+            self.table.column(key, width=width, minwidth=36, anchor="center", stretch=False)
+        self._headings = {}
+        self._sort_col = None
+        self._sort_desc = False
         self.result = None
 
     def clear(self):
         self.frame.pack_forget()
         self.result = None
+        self._sort_col = None
+        self._sort_desc = False
         self.table.delete(*self.table.get_children())
+
+    def _update_heading_labels(self):
+        for key, title in self._headings.items():
+            if key == self._sort_col:
+                marker = " ▼" if self._sort_desc else " ▲"
+                self.table.heading(key, text=title + marker, command=lambda c=key: self._sort_by(c))
+            else:
+                self.table.heading(key, text=title, command=lambda c=key: self._sort_by(c))
+
+    @staticmethod
+    def _sort_key(value, is_numeric):
+        text = str(value).strip()
+        if not text:
+            return (1, 0.0 if is_numeric else "")
+        if is_numeric:
+            cleaned = text.rstrip("*%").lstrip("+")
+            try:
+                return (0, float(cleaned))
+            except ValueError:
+                return (1, 0.0)
+        return (0, text.lower())
+
+    def _sort_by(self, col):
+        if self._sort_col == col:
+            self._sort_desc = not self._sort_desc
+        else:
+            self._sort_col = col
+            self._sort_desc = col in self.DESC_FIRST_COLS
+        is_numeric = col in self.NUMERIC_COLS
+        items = list(self.table.get_children(""))
+        non_empty = []
+        empty = []
+        for iid in items:
+            raw = self.table.set(iid, col)
+            key = self._sort_key(raw, is_numeric)
+            if key[0] == 1:
+                empty.append(iid)
+            else:
+                non_empty.append((key[1], iid))
+        non_empty.sort(key=lambda pair: pair[0], reverse=self._sort_desc)
+        for index, (_, iid) in enumerate(non_empty + [(None, i) for i in empty]):
+            self.table.move(iid, "", index)
+        self._update_heading_labels()
 
     def show(self, export, included):
         self.clear()
@@ -342,13 +453,22 @@ class GearList:
         for h in heroes:
             display = hero_display_name(h["code"], h["name"], lang=lang)
             owners[str(h["id"])] = f"{display} (ID {h['id']})" if counts[h["code"]] > 1 else display
-        headings = (tr("장비 ID", "Item ID"), tr("부위", "Slot"), tr("세트", "Set"),
-                    tr("레벨", "Level"), tr("강화", "Enhance"), tr("주옵션 (+15)", "Main (+15)"),
-                    tr("착용 상태", "Equipped by"), tr("창고", "Storage"))
-        for key, title in zip(self.table["columns"], headings):
-            self.table.heading(key, text=title)
+        headings = (
+            tr("세트", "Set"), tr("장비", "Slot"), tr("등급", "Rank"),
+            tr("레벨", "Lv"), tr("강화", "+"), tr("주옵션", "Main"), tr("수치", "Val"),
+            tr("공%", "Atk%"), tr("공", "Atk"), tr("속", "Spd"),
+            tr("치확", "CC"), tr("치피", "CD"),
+            tr("생%", "HP%"), tr("생", "HP"),
+            tr("방%", "Def%"), tr("방", "Def"),
+            tr("효적", "Eff"), tr("저항", "Res"),
+            tr("점수", "Score"), tr("장착 영웅", "Equipped"),
+            tr("창고", "Storage"), tr("잠금", "Lock"), tr("ID", "ID"),
+        )
+        self._headings = dict(zip(self.COLUMNS, headings))
+        self._update_heading_labels()
         slots = {"Weapon": "무기", "Helmet": "투구", "Armor": "갑옷",
                  "Necklace": "목걸이", "Ring": "반지", "Boots": "신발"}
+        ranks = {"Normal": "일반", "Good": "고급", "Rare": "희귀", "Heroic": "영웅", "Epic": "전설"}
         stats = {"Attack": "공격력", "Defense": "방어력", "Health": "생명력", "Speed": "속도",
                  "CriticalHitChance": "치명확률", "CriticalHitDamage": "치명피해",
                  "EffectResistance": "효과저항", "Effectiveness": "효과적중"}
@@ -371,15 +491,40 @@ class GearList:
             else:
                 state = owners.get(owner, tr("미확인", "Unknown") + f" (ID {owner})")
             main = item["main"]
-            stat = main["type"].removesuffix("Percent")
-            suffix = "%" if stat != main["type"] else ""
-            stat = tr(stats.get(stat, stat), stat)
+            base_stat = main["type"].removesuffix("Percent")
+            suffix = "%" if base_stat != main["type"] else ""
+            main_label = tr(stats.get(base_stat, base_stat), base_stat) + suffix
+            main_value = f"{main['value']:g}{suffix}"
             slot = item["gear"]
+            rank = item.get("rank", "")
             set_name = item["set"].removesuffix("Set")
+            sub_map = {col: "" for col in self.SUBSTAT_COLS.values()}
+            for sub in item.get("substats") or ():
+                col = self.SUBSTAT_COLS.get(sub.get("type"))
+                if col:
+                    val = sub.get("value", 0)
+                    sub_map[col] = f"{val:g}" + ("*" if sub.get("modified") else "")
+            score = ingame_equipment_score(item)
+            locked = "🔒" if item.get("l") else ""
             self.table.insert("", "end", values=(
-                item["id"], tr(slots.get(slot, slot), slot), tr(sets.get(set_name, set_name), set_name),
-                item["level"], f"+{item['enhance']}", f"{stat} {main['value']:g}{suffix}", state,
-                "☑" if stored else "☐"))
+                tr(sets.get(set_name, set_name), set_name),
+                tr(slots.get(slot, slot), slot),
+                tr(ranks.get(rank, rank), rank),
+                item["level"],
+                f"+{item['enhance']}",
+                main_label,
+                main_value,
+                sub_map["att_p"], sub_map["att"], sub_map["spd"],
+                sub_map["cri"], sub_map["cdmg"],
+                sub_map["hp_p"], sub_map["hp"],
+                sub_map["def_p"], sub_map["def"],
+                sub_map["eff"], sub_map["res"],
+                score,
+                state,
+                "☑" if stored else "☐",
+                locked,
+                item["id"],
+            ))
         count = str(warehouse) if included else tr("미수집", "Not collected")
         self.summary.configure(text=tr("보관함 ({}) · 창고 ({})", "Inventory ({}) · Storage ({})").format(
             len(export["items"]) - warehouse, count))
@@ -409,8 +554,8 @@ class GearTab:
         label("장비 추출", "Gear export", font=("Segoe UI", 16, "bold"))
         label("안내 : 장비 추출 시 에픽세븐 장비 데이터를 서버에서 해석합니다. 결과는 서버 내에 저장되지 않고 로컬 PC의 gears 폴더에만 저장됩니다.",
               "Notice: Epic Seven gear data is decoded on the server during export. Results are not stored on the server and are saved only to your local PC's gears folder.")
-        label("관리자 권한으로 EAB를 실행하고 블루스택에서 전투를 마쳐 주세요. 직접 재실행할 때는 블루스택을 하나만 열어 두세요.",
-              "Run EAB as administrator and finish battles in BlueStacks. Keep one instance open for manual restart.")
+        label("관리자 권한으로 EAB를 실행하고 블루스택 또는 STOVE PC 클라이언트에서 전투를 마쳐 주세요. 직접 재실행할 때는 에픽세븐 클라이언트를 하나만 열어 두세요.",
+              "Run EAB as administrator and finish battles in BlueStacks or the STOVE PC client. Keep only one game client open for manual restart.")
         label("게임 재실행 후 타이틀 화면을 눌러 로비에 진입하세요. 수집 종료 전에 장비 창고를 열고 로딩을 기다리면 창고 장비도 자동으로 포함됩니다.",
               "After restart, tap the title screen and enter the lobby. Open equipment storage and let it load before finishing to include it automatically.")
         self.source = ttk.Combobox(self.panel, state="readonly", width=36)
@@ -581,10 +726,10 @@ class GearTab:
                     self.completion_warnings.append(tr(
                         "장비 추출을 완료하고 결과를 저장했습니다.\n\n"
                         "에픽세븐 응답인지 확인할 수 없는 데이터는 전송 대상에서 제외했습니다. "
-                        "장비가 누락됐다면 블루스택에서 다른 앱을 닫고 다시 추출해 주세요.",
+                        "장비가 누락됐다면 블루스택/STOVE PC 클라이언트에서 다른 앱을 닫고 다시 추출해 주세요.",
                         "Gear export complete. The results were saved.\n\n"
                         "Unverified responses were excluded from the upload. If any gear is missing, "
-                        "close other apps in BlueStacks and try again."))
+                        "close other apps in BlueStacks/STOVE PC client and try again."))
             else:
                 text = tr(*ERRORS.get(key, ERRORS["failure"]))
                 if key == "limit" and value:

@@ -188,3 +188,86 @@ class Probe(unittest.TestCase):
         responses.receive(packet(4, b'xyz'), start + 1_000_000)
         self.assertEqual(responses.total, 3)
         self.assertTrue(responses.excluded_unverified)
+
+    def test_dynamic_flows_locks_stove_ignores_non_game_relocks_and_rejects_dual(self):
+        def row(pid, src=3333, dst=50000, local_ip=b'\x0a\x00\x00\x01', remote_ip=b'\x01\x02\x03\x04'):
+            raw = struct.pack('<I', 5) + local_ip + struct.pack('!H', dst) + b'\x00\x00'
+            raw += remote_ip + struct.pack('!H', src) + b'\x00\x00' + struct.pack('<I', pid)
+            return raw
+
+        f_game1 = (b'\x01\x02\x03\x04\x0a\x00\x00\x01', 3333, 50000)
+        f_game2 = (b'\x01\x02\x03\x04\x0a\x00\x00\x01', 3333, 50001)
+        f_stove = (b'\x01\x02\x03\x04\x0a\x00\x00\x01', 3333, 50002)
+        f_chrome = (b'\x01\x02\x03\x04\x0a\x00\x00\x01', 5222, 50003)
+        exe_map = {
+            100: 'epicseven.exe',
+            200: 'epic7.exe',
+            300: 'stove.exe',
+            400: 'chrome.exe',
+        }
+        responses = Responses()
+        with patch('tools.gear_pktmon.process_exe_name', side_effect=lambda p: exe_map.get(p)), \
+             patch('tools.gear_pktmon._player_alive', return_value=False), \
+             patch('tools.gear_pktmon.time.time_ns', side_effect=[0, 10_000_000, 20_000_000, 30_000_000]):
+            # 1) Non-game processes only -> no lock, all marked foreign.
+            with patch('tools.gear_pktmon.tcp_rows', return_value=[row(300, 3333, 50002), row(400, 5222, 50003)]):
+                responses.refresh(None)
+            self.assertIsNone(responses.locked_pid)
+            self.assertEqual(responses.flows, set())
+            self.assertEqual(responses.windows[-1][1], {f_stove, f_chrome})
+
+            # 2) Single STOVE game PID locks onto 100 and ignores stove.exe / chrome.exe.
+            with patch('tools.gear_pktmon.tcp_rows', return_value=[
+                row(100, 3333, 50000), row(300, 3333, 50002), row(400, 5222, 50003)
+            ]):
+                responses.refresh(None)
+            self.assertEqual(responses.locked_pid, 100)
+            self.assertEqual(responses.flows, {f_game1})
+            self.assertEqual(responses.windows[-1][1], {f_stove, f_chrome})
+
+            # 3) Before first_at, if PID 100 exits and PID 200 (epic7.exe) starts, re-lock cleanly.
+            with patch('tools.gear_pktmon.tcp_rows', return_value=[row(200, 3333, 50001)]):
+                responses.refresh(None)
+            self.assertEqual(responses.locked_pid, 200)
+            self.assertEqual(responses.flows, {f_game2})
+
+            # 4) Once first_at is set, even if PID 200 exits, NEVER re-lock onto PID 100.
+            responses.first_at = 1.0
+            with patch('tools.gear_pktmon.tcp_rows', return_value=[row(100, 3333, 50000)]):
+                responses.refresh(None)
+            self.assertEqual(responses.locked_pid, 200)
+            self.assertEqual(responses.flows, set())
+            self.assertEqual(responses.windows[-1][1], {f_game1})
+
+        # 5) Two simultaneous game PIDs before lock -> reject all as foreign.
+        dual = Responses()
+        with patch('tools.gear_pktmon.process_exe_name', side_effect=lambda p: exe_map.get(p)), \
+             patch('tools.gear_pktmon.tcp_rows', return_value=[row(100, 3333, 50000), row(200, 3333, 50001)]), \
+             patch('tools.gear_pktmon.time.time_ns', return_value=0):
+            dual.refresh(None)
+        self.assertIsNone(dual.locked_pid)
+        self.assertEqual(dual.flows, set())
+        self.assertEqual(dual.windows[-1][1], {f_game1, f_game2})
+
+        # 6) capture(None, ...) skips player_process and passes None to refresh/record.
+        from tools.gear_pktmon import capture
+        import io
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+
+        @contextmanager
+        def fake_session(dry_run):
+            yield 'test', Mock(is_alive=lambda: True)
+
+        consumer = Mock()
+        consumer.errors = 0
+        consumer.finish.return_value = (set(), 0, 0, 0)
+        stop = __import__('threading').Event()
+        stop.set()
+        with patch('tools.gear_pktmon.session', fake_session), \
+             patch('tools.gear_pktmon.player_process') as pp, \
+             patch('tools.gear_pktmon.dynamic_flows', return_value=(set(), set(), None)) as df, \
+             patch('tools.gear_pktmon.Consumer', return_value=consumer):
+            capture(None, io.StringIO(), stop=stop)
+        pp.assert_not_called()
+        df.assert_called_once()

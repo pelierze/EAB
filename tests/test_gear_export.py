@@ -423,3 +423,152 @@ class ExportTests(unittest.TestCase):
         self.assertIn(ge.tr("미수집", "Not collected"), panel.summary.cget("text"))
         panel.show(export, True)
         self.assertIn("(0)", panel.summary.cget("text"))
+
+    def test_ingame_equipment_score(self):
+        from src.gear_format import ingame_equipment_score
+        # Real Lv.90 +15 helm: 26 + 8*1 + 22*2 + 11*1.6 + 8*(8/7) = 104.74 -> 105
+        helm = {
+            "level": 90, "enhance": 15,
+            "substats": [
+                {"type": "AttackPercent", "value": 8.0},
+                {"type": "Speed", "value": 22.0},
+                {"type": "CriticalHitChancePercent", "value": 11.0},
+                {"type": "CriticalHitDamagePercent", "value": 8.0},
+            ],
+        }
+        self.assertEqual(ingame_equipment_score(helm), 105)
+        # Lv.85 +15 with flat stats: 25 + 40*0.1 + 100*0.02 + 20*0.15 = 34
+        flat85 = {
+            "level": 85, "enhance": 15,
+            "substats": [
+                {"type": "Attack", "value": 40},
+                {"type": "Health", "value": 100},
+                {"type": "Defense", "value": 20},
+            ],
+        }
+        self.assertEqual(ingame_equipment_score(flat85), 34)
+        # Lv.88 +0: 26 * 0.2 = 5.2 -> 5 (+ substats)
+        unenhanced = {"level": 88, "enhance": 0, "substats": [{"type": "Speed", "value": 4}]}
+        self.assertEqual(ingame_equipment_score(unenhanced), 13)
+        # Lv.75 +15: 23 + 10 = 33
+        lv75 = {"level": 75, "enhance": 15, "substats": [{"type": "EffectivenessPercent", "value": 10}]}
+        self.assertEqual(ingame_equipment_score(lv75), 33)
+
+    def test_gear_list_substats_score_lock_and_sort(self):
+        from src import gear_catalog_sync as cat_sync
+        cat_sync.set_overlay({})
+        self.addCleanup(cat_sync.set_overlay, None)
+        root = ge.tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        panel = ge.GearList(root)
+        export = {
+            "heroes": [{"id": 12, "code": "c1144", "name": "Abigail", "g": 5, "z": 3}],
+            "items": [
+                {
+                    "id": 1, "code": "e1j6w", "gear": "Weapon", "rank": "Heroic",
+                    "set": "HitSet", "level": 85, "enhance": 12, "l": False,
+                    "storage": False, "ingameEquippedId": "undefined",
+                    "main": {"type": "Attack", "value": 500},
+                    "substats": [
+                        {"type": "AttackPercent", "value": 8},
+                        {"type": "Speed", "value": 10},
+                        {"type": "EffectivenessPercent", "value": 7, "modified": True},
+                    ],
+                },
+                {
+                    "id": 2, "code": "ecd6h_u", "gear": "Helmet", "rank": "Epic",
+                    "set": "SpeedSet", "level": 90, "enhance": 15, "l": True,
+                    "storage": False, "ingameEquippedId": "12",
+                    "main": {"type": "Health", "value": 2835},
+                    "substats": [
+                        {"type": "AttackPercent", "value": 8},
+                        {"type": "Attack", "value": 39},
+                        {"type": "Speed", "value": 22},
+                        {"type": "CriticalHitChancePercent", "value": 11},
+                        {"type": "CriticalHitDamagePercent", "value": 8},
+                        {"type": "HealthPercent", "value": 6},
+                        {"type": "Health", "value": 170},
+                        {"type": "DefensePercent", "value": 5},
+                        {"type": "Defense", "value": 31},
+                        {"type": "EffectivenessPercent", "value": 4},
+                        {"type": "EffectResistancePercent", "value": 3},
+                    ],
+                },
+            ],
+        }
+        with patch.object(ge.i18n, "get_language", return_value="ko"):
+            panel.show(export, True)
+        table = panel.table
+        rows = table.get_children()
+        self.assertEqual(table.set(rows[0], "rank"), "영웅")
+        self.assertEqual(table.set(rows[0], "main_stat"), "공격력")
+        self.assertEqual(table.set(rows[0], "main_val"), "500")
+        self.assertEqual(table.set(rows[0], "eff"), "7*")
+        self.assertEqual(table.set(rows[0], "locked"), "")
+        self.assertEqual(table.set(rows[1], "rank"), "전설")
+        self.assertEqual(table.set(rows[1], "locked"), "🔒")
+        for col, expected in [
+            ("att_p", "8"), ("att", "39"), ("spd", "22"), ("cri", "11"), ("cdmg", "8"),
+            ("hp_p", "6"), ("hp", "170"), ("def_p", "5"), ("def", "31"), ("eff", "4"), ("res", "3"),
+        ]:
+            self.assertEqual(table.set(rows[1], col), expected, col)
+        # Click score header: descending first, then ascending.
+        panel._sort_by("score")
+        self.assertEqual([table.set(r, "id") for r in table.get_children()], ["2", "1"])
+        self.assertIn("▼", table.heading("score", "text"))
+        panel._sort_by("score")
+        self.assertEqual([table.set(r, "id") for r in table.get_children()], ["1", "2"])
+        self.assertIn("▲", table.heading("score", "text"))
+        # Click spd header: descending first.
+        panel._sort_by("spd")
+        self.assertEqual([table.set(r, "id") for r in table.get_children()], ["2", "1"])
+
+    def test_manual_mode_supports_stove_and_prelaunch_and_rejects_multi(self):
+        # 1) player_entries matches HD-Player.exe, EpicSeven.exe, epic7.exe and ignores stove.exe
+        tasklist_out = (
+            '"STOVE.exe","1000","Console","1","50,000 K"\r\n'
+            '"HD-Player.exe","2000","Console","1","500,000 K"\r\n'
+            '"EpicSeven.exe","3000","Console","1","900,000 K"\r\n'
+            '"epic7.exe","4000","Console","1","900,000 K"\r\n'
+        ).encode("ascii")
+        with patch.object(ge.subprocess, "run", return_value=Mock(stdout=tasklist_out)):
+            self.assertEqual(
+                ge.player_entries(),
+                [(2000, "hd-player.exe"), (3000, "epicseven.exe"), (4000, "epic7.exe")],
+            )
+            self.assertEqual(ge.players(), [2000, 3000, 4000])
+
+        # 2) players() == [] -> capture(None, ...)
+        cancel = threading.Event()
+        post = Mock()
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: []), \
+                patch.object(ge.gear_pktmon, "capture", side_effect=lambda *a, **kw: cancel.set()) as cap:
+            ge.collect(None, (None, False, None), threading.Event(), cancel, post)
+        self.assertIsNone(cap.call_args.args[0])
+
+        # 3) Single epicseven.exe PID -> capture(None, ...) for relaunch safety
+        cancel2 = threading.Event()
+        post2 = Mock()
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [3000]), \
+                patch.object(ge.gear_pktmon, "process_exe_name", return_value="epicseven.exe"), \
+                patch.object(ge.gear_pktmon, "capture", side_effect=lambda *a, **kw: cancel2.set()) as cap2:
+            ge.collect(None, (None, False, None), threading.Event(), cancel2, post2)
+        self.assertIsNone(cap2.call_args.args[0])
+
+        # 4) Single hd-player.exe PID -> capture(2000, ...)
+        cancel3 = threading.Event()
+        post3 = Mock()
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [2000]), \
+                patch.object(ge.gear_pktmon, "process_exe_name", return_value="hd-player.exe"), \
+                patch.object(ge.gear_pktmon, "capture", side_effect=lambda *a, **kw: cancel3.set()) as cap3:
+            ge.collect(None, (None, False, None), threading.Event(), cancel3, post3)
+        self.assertEqual(cap3.call_args.args[0], 2000)
+
+        # 5) 2+ game PIDs -> post("player", None) and no capture
+        post4 = Mock()
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [2000, 3000]), \
+                patch.object(ge.gear_pktmon, "capture") as cap4:
+            ge.collect(None, (None, False, None), threading.Event(), threading.Event(), post4)
+        cap4.assert_not_called()
+        self.assertEqual(post4.call_args_list, [call("player", None), call("done", None)])
