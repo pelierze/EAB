@@ -204,6 +204,40 @@ def save_export(path, doc):
             raise
 
 
+MAX_LOAD_BYTES = 32 * 1024 * 1024
+
+
+def load_export(path):
+    """Load and validate an existing EAB/Fribbels gear export JSON file."""
+    target = Path(path)
+    if target.stat().st_size > MAX_LOAD_BYTES:
+        raise ValueError("file too large")
+    doc = json.loads(target.read_text(encoding="utf-8-sig"))
+    if not isinstance(doc, dict):
+        raise ValueError("invalid export root")
+    items = doc.get("items")
+    heroes = doc.get("heroes")
+    if not isinstance(items, list) or not isinstance(heroes, list):
+        raise ValueError("missing items or heroes")
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("invalid item")
+        if not isinstance(item.get("gear"), str) or not isinstance(item.get("set"), str):
+            raise ValueError("invalid item slot or set")
+        main = item.get("main")
+        if (not isinstance(main, dict) or not isinstance(main.get("type"), str)
+                or isinstance(main.get("value"), bool)
+                or not isinstance(main.get("value"), (int, float))):
+            raise ValueError("invalid item main stat")
+    for hero in heroes:
+        if not isinstance(hero, dict) or "id" not in hero:
+            raise ValueError("invalid hero")
+        if not hero.get("name") and not hero.get("code"):
+            raise ValueError("missing hero name or code")
+    included = any(bool(item.get("storage")) for item in items)
+    return doc, included
+
+
 def collect(controller, options, stop, cancelled, post):
     """Worker thread. Only send whitelisted status codes and the final projection."""
     serial, automatic, storage = options
@@ -312,7 +346,7 @@ VALIDATION_ERRORS = {
 
 ERRORS = {
     **VALIDATION_ERRORS,
-    "no_packets": ("1분 동안 게임 연결을 찾지 못했습니다. 재실행 후 타이틀 화면을 눌러 로비까지 진입하세요.", "No game connection in 60 seconds. Tap the title screen after restart and enter the lobby."),
+    "no_packets": ("2분 동안 게임 연결을 찾지 못했습니다. 재실행 후 타이틀 화면을 눌러 로비까지 진입하세요.", "No game connection in 120 seconds. Tap the title screen after restart and enter the lobby."),
     "no_events": ("게임 연결은 확인했지만 Windows에서 응답을 수집하지 못했습니다. 게임이 로비까지 진입했는지 확인하세요.", "Game connection detected, but Windows captured no response. Check that you reached the lobby."),
     "unverified_flow": ("선택한 블루스택 또는 STOVE PC 클라이언트의 응답인지 확인하지 못했습니다. 다른 게임 클라이언트를 닫고 다시 시도하세요.", "Could not verify the selected BlueStacks or STOVE PC client connection. Close other game clients and retry."),
     "save": ("EAB의 gears 폴더에 쓸 수 없습니다. 쓰기 권한을 확인하세요.", "Cannot write to the EAB gears folder."),
@@ -377,9 +411,13 @@ class GearList:
         grid.pack(fill="both", expand=True)
         grid.rowconfigure(0, weight=1)
         grid.columnconfigure(0, weight=1)
+        self._configure_table_style(parent)
         self.table = ttk.Treeview(
-            grid, columns=self.COLUMNS, show="headings", height=14, selectmode="browse"
+            grid, columns=self.COLUMNS, show="headings", height=14, selectmode="browse",
+            style="Gear.Treeview",
         )
+        self.table.tag_configure("even", background="#fbf6ee")
+        self.table.tag_configure("odd", background="#f2e9db")
         vscroll = ttk.Scrollbar(grid, orient="vertical", command=self.table.yview)
         hscroll = ttk.Scrollbar(grid, orient="horizontal", command=self.table.xview)
         self.table.configure(yscrollcommand=vscroll.set, xscrollcommand=hscroll.set)
@@ -392,6 +430,60 @@ class GearList:
         self._sort_col = None
         self._sort_desc = False
         self.result = None
+
+    def _configure_table_style(self, parent):
+        style = ttk.Style(parent)
+        top = parent.winfo_toplevel()
+        img = getattr(top, "_gear_cell_border_img", None)
+        if img is None:
+            img = tk.PhotoImage(master=top, width=4, height=4)
+            line_color = "#d2c0a8"
+            for x in range(4):
+                img.put(line_color, to=(x, 3))
+            for y in range(4):
+                img.put(line_color, to=(3, y))
+            top._gear_cell_border_img = img
+        try:
+            if "Gear.cellborder" not in style.element_names():
+                style.element_create("Gear.cellborder", "image", img, border=(0, 0, 1, 1), sticky="nswe")
+            style.layout("Gear.Treeview.Cell", [
+                ("Gear.cellborder", {"sticky": "nswe", "children": [
+                    ("Treedata.padding", {"sticky": "nswe", "children": [
+                        ("Treeitem.text", {"sticky": "nswe"}),
+                    ]}),
+                ]}),
+            ])
+        except tk.TclError:
+            pass
+        style.configure(
+            "Gear.Treeview",
+            rowheight=26,
+            background="#fbf6ee",
+            fieldbackground="#fbf6ee",
+            foreground="#2f261f",
+            bordercolor="#c9b69f",
+            borderwidth=1,
+            relief="solid",
+        )
+        style.map(
+            "Gear.Treeview",
+            background=[("selected", "#7a5c3e")],
+            foreground=[("selected", "#ffffff")],
+        )
+        style.configure(
+            "Gear.Treeview.Heading",
+            background="#e8dbc8",
+            foreground="#2f261f",
+            font=("맑은 고딕", 9, "bold"),
+            relief="solid",
+            borderwidth=1,
+            bordercolor="#c9b69f",
+            padding=(4, 5),
+        )
+
+    def _reapply_row_stripes(self):
+        for index, iid in enumerate(self.table.get_children("")):
+            self.table.item(iid, tags=("even" if index % 2 == 0 else "odd",))
 
     def clear(self):
         self.frame.pack_forget()
@@ -441,18 +533,21 @@ class GearList:
         non_empty.sort(key=lambda pair: pair[0], reverse=self._sort_desc)
         for index, (_, iid) in enumerate(non_empty + [(None, i) for i in empty]):
             self.table.move(iid, "", index)
+        self._reapply_row_stripes()
         self._update_heading_labels()
 
     def show(self, export, included):
         self.clear()
         self.result = export, included
-        heroes = export["heroes"]
-        counts = Counter(h["code"] for h in heroes)
+        heroes = export.get("heroes") or []
+        counts = Counter(h.get("code", "") for h in heroes)
         lang = i18n.get_language()
         owners = {}
         for h in heroes:
-            display = hero_display_name(h["code"], h["name"], lang=lang)
-            owners[str(h["id"])] = f"{display} (ID {h['id']})" if counts[h["code"]] > 1 else display
+            code = h.get("code", "")
+            name = h.get("name") or code or str(h["id"])
+            display = hero_display_name(code, name, lang=lang) if code else name
+            owners[str(h["id"])] = f"{display} (ID {h['id']})" if code and counts[code] > 1 else display
         headings = (
             tr("세트", "Set"), tr("장비", "Slot"), tr("등급", "Rank"),
             tr("레벨", "Lv"), tr("강화", "+"), tr("주옵션", "Main"), tr("수치", "Val"),
@@ -482,7 +577,7 @@ class GearList:
         warehouse = 0
         for item in export["items"]:
             stored = item.get("storage", False)
-            owner = item["ingameEquippedId"]
+            owner = str(item.get("ingameEquippedId", "undefined"))
             if stored:
                 warehouse += 1
                 state = tr("장비 보관함", "Equipment storage")
@@ -505,13 +600,13 @@ class GearList:
                     val = sub.get("value", 0)
                     sub_map[col] = f"{val:g}" + ("*" if sub.get("modified") else "")
             score = ingame_equipment_score(item)
-            locked = "🔒" if item.get("l") else ""
+            locked = "🔒" if item.get("l") or item.get("locked") else ""
             self.table.insert("", "end", values=(
                 tr(sets.get(set_name, set_name), set_name),
                 tr(slots.get(slot, slot), slot),
                 tr(ranks.get(rank, rank), rank),
-                item["level"],
-                f"+{item['enhance']}",
+                item.get("level", 0),
+                f"+{item.get('enhance', 0)}",
                 main_label,
                 main_value,
                 sub_map["att_p"], sub_map["att"], sub_map["spd"],
@@ -523,8 +618,9 @@ class GearList:
                 state,
                 "☑" if stored else "☐",
                 locked,
-                item["id"],
+                item.get("id", ""),
             ))
+        self._reapply_row_stripes()
         count = str(warehouse) if included else tr("미수집", "Not collected")
         self.summary.configure(text=tr("보관함 ({}) · 창고 ({})", "Inventory ({}) · Storage ({})").format(
             len(export["items"]) - warehouse, count))
@@ -572,7 +668,13 @@ class GearTab:
         self.cancel.pack(side="left", padx=8)
         folder = ttk.Button(bar, command=self.open_folder)
         folder.pack(side="right")
-        self.labels.extend([(self.cancel, "취소", "Cancel"), (folder, "저장 폴더 열기", "Open gears folder")])
+        self.load_btn = ttk.Button(bar, command=self.load_json)
+        self.load_btn.pack(side="right", padx=(0, 6))
+        self.labels.extend([
+            (self.cancel, "취소", "Cancel"),
+            (folder, "저장 폴더 열기", "Open gears folder"),
+            (self.load_btn, "JSON 불러오기", "Load JSON"),
+        ])
         register = ttk.Button(bar, command=self.reset_device)
         register.pack(side="right", padx=6)
         self.labels.append((register, "기기 초기화", "Reset device"))
@@ -623,9 +725,38 @@ class GearTab:
         except OSError:
             messagebox.showerror(self.title, tr(*ERRORS["save"]), parent=self.panel)
 
+    def load_json(self):
+        if self.thread:
+            return
+        initialdir = str(gear_dir()) if gear_dir().is_dir() else str(gear_dir().parent)
+        selected = filedialog.askopenfilename(
+            parent=self.panel,
+            title=tr("장비 JSON 불러오기", "Load gear JSON"),
+            initialdir=initialdir,
+            filetypes=[(tr("JSON 파일", "JSON files"), "*.json"), (tr("모든 파일", "All files"), "*.*")],
+        )
+        if not selected:
+            return
+        try:
+            export, included = load_export(selected)
+        except (OSError, ValueError, KeyError, TypeError):
+            messagebox.showerror(
+                self.title,
+                tr("장비 JSON 파일을 불러올 수 없습니다. 파일 형식과 권한을 확인하세요.",
+                   "Could not load the gear JSON file. Check the file format and permissions."),
+                parent=self.panel,
+            )
+            return
+        self.gear_list.show(export, included)
+        self.progress.configure(value=0)
+        self.status.set(tr("불러오기 완료 · 장비 {}개 · 영웅 {}명\n{}",
+                           "Loaded {} items and {} heroes\n{}").format(
+            len(export["items"]), len(export["heroes"]), Path(selected).name))
+
     def idle(self):
         self.app.gear_active = self.thread = self.deadline = None
         self.source.configure(state="readonly")
+        self.load_btn.configure(state="normal")
         self.cancel.configure(state="disabled")
         self.primary.configure(text=tr("장비 추출", "Export gear"), command=self.start, state="normal")
 
@@ -657,7 +788,7 @@ class GearTab:
         self.cleanup_warning = False
         self.progress.configure(value=0)
         self.status.set(tr("수집 준비 중", "Preparing capture"))
-        for widget in (self.primary, self.source):
+        for widget in (self.primary, self.source, self.load_btn):
             widget.configure(state="disabled")
         self.cancel.configure(state="normal")
         self.app.gear_active = self

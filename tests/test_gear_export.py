@@ -572,3 +572,134 @@ class ExportTests(unittest.TestCase):
             ge.collect(None, (None, False, None), threading.Event(), threading.Event(), post4)
         cap4.assert_not_called()
         self.assertEqual(post4.call_args_list, [call("player", None), call("done", None)])
+
+    def test_wait_seconds_is_120(self):
+        self.assertEqual(ge.gear_pktmon.WAIT_SECONDS, 120)
+        self.assertIn("2분", ge.ERRORS["no_packets"][0])
+        self.assertIn("120", ge.ERRORS["no_packets"][1])
+
+    def test_load_export_valid_and_invalid(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            # Valid with storage
+            p_full = base / "full.json"
+            doc_full = {
+                "heroes": [{"id": 1, "code": "c1144", "name": "Abigail"}],
+                "items": [
+                    {"id": 10, "gear": "Weapon", "set": "SpeedSet", "rank": "Epic", "level": 90,
+                     "enhance": 15, "main": {"type": "Attack", "value": 525}, "storage": True},
+                ],
+            }
+            p_full.write_text(json.dumps(doc_full), encoding="utf-8")
+            loaded, included = ge.load_export(p_full)
+            self.assertTrue(included)
+            self.assertEqual(len(loaded["items"]), 1)
+
+            # Valid without storage
+            p_inv = base / "inv.json"
+            doc_inv = {
+                "heroes": [{"id": 1, "code": "c1144", "name": "Abigail"}],
+                "items": [
+                    {"id": 10, "gear": "Weapon", "set": "SpeedSet", "rank": "Epic", "level": 90,
+                     "enhance": 15, "main": {"type": "Attack", "value": 525}, "storage": False},
+                ],
+            }
+            p_inv.write_text(json.dumps(doc_inv), encoding="utf-8")
+            _, included_inv = ge.load_export(p_inv)
+            self.assertFalse(included_inv)
+
+            # Valid Fribbels-style JSON (UTF-8 BOM, no code, locked: True)
+            p_frib = base / "fribbels.json"
+            doc_frib = {
+                "heroes": [{"id": 7, "name": "Ras"}],
+                "items": [
+                    {"id": 20, "gear": "Ring", "set": "HitSet", "locked": True,
+                     "main": {"type": "HealthPercent", "value": 60}},
+                ],
+            }
+            p_frib.write_bytes(b"\xef\xbb\xbf" + json.dumps(doc_frib).encode("utf-8"))
+            loaded_frib, included_frib = ge.load_export(p_frib)
+            self.assertFalse(included_frib)
+            self.assertEqual(loaded_frib["heroes"][0]["name"], "Ras")
+
+            # Invalid cases
+            for name, content in (
+                ("bad_json.json", "{not json"),
+                ("missing_keys.json", json.dumps({"items": []})),
+                ("bad_main.json", json.dumps({
+                    "heroes": [{"id": 1, "name": "Ras"}],
+                    "items": [{"gear": "Weapon", "set": "SpeedSet", "main": {"type": "Attack", "value": True}}],
+                })),
+            ):
+                bad = base / name
+                bad.write_text(content, encoding="utf-8")
+                with self.assertRaises(ValueError, msg=name):
+                    ge.load_export(bad)
+            with self.assertRaises(OSError):
+                ge.load_export(base / "does_not_exist.json")
+
+    def test_gear_tab_load_json_and_row_dividers(self):
+        root = ge.tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        tab = ge.GearTab(Mock(notebook=ge.ttk.Notebook(root), sessions=[]))
+        self.assertEqual(tab.gear_list.table.cget("style"), "Gear.Treeview")
+
+        doc = {
+            "heroes": [{"id": 7, "name": "Ras"}],
+            "items": [
+                {"id": 1, "gear": "Weapon", "set": "SpeedSet", "rank": "Heroic", "level": 85,
+                 "enhance": 12, "locked": False, "ingameEquippedId": "undefined",
+                 "main": {"type": "Attack", "value": 500},
+                 "substats": [{"type": "Speed", "value": 4}]},
+                {"id": 2, "gear": "Helmet", "set": "HitSet", "rank": "Epic", "level": 90,
+                 "enhance": 15, "locked": True, "ingameEquippedId": "7",
+                 "main": {"type": "Health", "value": 2835},
+                 "substats": [{"type": "Speed", "value": 20}]},
+                {"id": 3, "gear": "Ring", "set": "DefenseSet", "rank": "Rare", "level": 75,
+                 "enhance": 9, "l": True, "ingameEquippedId": "undefined",
+                 "main": {"type": "DefensePercent", "value": 40},
+                 "substats": [{"type": "Speed", "value": 8}]},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as d:
+            good = Path(d) / "saved.json"
+            good.write_text(json.dumps(doc), encoding="utf-8")
+            bad = Path(d) / "broken.json"
+            bad.write_text("[]", encoding="utf-8")
+
+            # Cancel does nothing
+            with patch.object(ge.filedialog, "askopenfilename", return_value=""), \
+                 patch.object(ge.messagebox, "showerror") as err:
+                tab.load_json()
+                err.assert_not_called()
+            self.assertEqual(tab.gear_list.table.get_children(""), ())
+
+            # Bad file shows error dialog
+            with patch.object(ge.filedialog, "askopenfilename", return_value=str(bad)), \
+                 patch.object(ge.messagebox, "showerror") as err:
+                tab.load_json()
+                err.assert_called_once()
+
+            # Valid file loads rows, updates status, and applies alternating row tags
+            with patch.object(ge.filedialog, "askopenfilename", return_value=str(good)):
+                tab.load_json()
+            rows = tab.gear_list.table.get_children("")
+            self.assertEqual(len(rows), 3)
+            self.assertIn("saved.json", tab.status.get())
+            self.assertIn("3", tab.status.get())
+            self.assertEqual(
+                [tab.gear_list.table.item(r, "tags") for r in rows],
+                [("even",), ("odd",), ("even",)],
+            )
+            self.assertEqual(tab.gear_list.table.set(rows[1], "locked"), "🔒")
+            self.assertEqual(tab.gear_list.table.set(rows[2], "locked"), "🔒")
+
+            # Re-applies alternating stripes after sorting (scores: id2=66, id3=29, id1=25)
+            tab.gear_list._sort_by("score")
+            sorted_rows = tab.gear_list.table.get_children("")
+            self.assertEqual([tab.gear_list.table.set(r, "id") for r in sorted_rows], ["2", "3", "1"])
+            self.assertEqual(
+                [tab.gear_list.table.item(r, "tags") for r in sorted_rows],
+                [("even",), ("odd",), ("even",)],
+            )
