@@ -187,6 +187,7 @@ class ExportTests(unittest.TestCase):
                     dict(code="c9999_new", id=888777, g=5, z=0),
                     dict(code="c9999_new", id=888778, g=5, z=0),
                     dict(code="s0001", id=777666, g=5, z=0),
+                    dict(code="m9999", id=777667, g=5, z=0),
                 ]
             ],
             data=[
@@ -214,6 +215,9 @@ class ExportTests(unittest.TestCase):
             by_hero_id = {h["id"]: h for h in main_doc["heroes"]}
             self.assertEqual(by_hero_id[888777]["name"], "c9999_new")
             self.assertNotIn(777666, by_hero_id)
+            self.assertNotIn(777667, by_hero_id)
+            result_payload = next(c.args[1] for c in post.call_args_list if c.args[0] == "result")
+            self.assertEqual(result_payload[3], 1)
             root = ge.tk.Tk()
             root.withdraw()
             self.addCleanup(root.destroy)
@@ -224,18 +228,57 @@ class ExportTests(unittest.TestCase):
             diag_path = Path(d)/"gears"/"diagnostics"/f"{main_path.stem}-skipped.json"
             self.assertTrue(diag_path.is_file())
             diag_text = diag_path.read_text(encoding="utf-8")
-            for secret_id in ("999111", "999222", "999333", "888777", "888778", "777666", "100001"):
+            for secret_id in ("999111", "999222", "999333", "888777", "888778", "777666", "777667", "100001"):
                 self.assertNotIn(secret_id, diag_text)
             diag = json.loads(diag_text)
             self.assertEqual(diag["skipped_items_total"], 2)
             self.assertEqual(diag["skipped_heroes_total"], 1)
-            self.assertEqual(diag["hero_codes"], {"s0001": 1})
+            self.assertEqual(diag["hero_codes"], {"m9999": 1})
             self.assertEqual(diag["by_reason"], {"unknown_code": 1, "unknown_set": 1, "unknown_stat": 1})
             by_code = {e["code"]: e for e in diag["items"]}
             self.assertEqual(by_code["efuture_99x"]["storage_count"], 1)
             self.assertEqual(by_code["efuture_99x"]["inventory_count"], 0)
             self.assertEqual(by_code["e1j6w"]["inventory_count"], 1)
             self.assertEqual(by_code["e1j6w"]["unknown_stats"], ["future_stat"])
+
+        guardian_only = dict(
+            storageIncluded=False,
+            units=[[dict(code="c1144", id=12, g=5, z=3), dict(code="s0001", id=777666, g=5, z=0)]],
+            data=[dict(code="e1j6w", id=100001, g=5, f="set_speed", p=12, op=[["att", 95]])],
+        )
+        post2 = Mock()
+        with tempfile.TemporaryDirectory() as d, patch.multiple(
+                ge, admin=lambda: True, credentials=Mock(), players=lambda: [123],
+                gear_dir=lambda: Path(d)/"gears", export_data=Mock(return_value=guardian_only)), patch.object(
+                ge.gear_pktmon, "capture", return_value=Mock(timed_out=False, excluded_unverified=False)):
+            ge.collect(None, (None, False, None), threading.Event(), threading.Event(), post2)
+            self.assertFalse((Path(d)/"gears"/"diagnostics").exists())
+            result_payload2 = next(c.args[1] for c in post2.call_args_list if c.args[0] == "result")
+            self.assertEqual(result_payload2[3], 0)
+
+    def test_new_sets_korean_labels(self):
+        expected = {
+            "set_revenant": "역습",
+            "set_riposte": "응수",
+            "set_chase": "추격",
+            "set_opener": "개전",
+            "set_weak": "쇠약",
+            "set_might": "광폭",
+        }
+        doc = dict(
+            units=[[dict(code="c1144", id=12, g=5, z=3)]],
+            data=[dict(code="e1j6w", id=idx, g=5, f=set_code, op=[["att", 95]])
+                  for idx, set_code in enumerate(expected, start=1)],
+        )
+        export = ge.optimizer_export(doc)
+        root = ge.tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        panel = ge.GearList(root)
+        with patch.object(ge.i18n, "get_language", return_value="ko"):
+            panel.show(export, False)
+        rendered = [panel.table.set(row, "set") for row in panel.table.get_children()]
+        self.assertEqual(rendered, list(expected.values()))
 
     def test_resolve_gear_catalog_and_family_rules(self):
         from src.gear_format import resolve_gear

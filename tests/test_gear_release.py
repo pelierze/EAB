@@ -88,4 +88,3 @@ class ReleaseBoundary(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         gate.verify_update(build, archive)
-

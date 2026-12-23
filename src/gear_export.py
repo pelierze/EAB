@@ -238,7 +238,7 @@ def collect(controller, options, stop, cancelled, post):
                         pass
                 items, heroes = export["items"], export["heroes"]
                 post("result", (export, result["storageIncluded"], len(result["data"]) - len(items),
-                                len(result["units"][0]) - len(heroes), path.name,
+                                skipped["skipped_heroes_total"], path.name,
                                 response.excluded_unverified))
     except Incomplete as exc:
         post(str(exc), exc.retry_after)
@@ -347,7 +347,8 @@ class GearList:
                 "Destruction": "파멸", "Critical": "치명", "Immunity": "면역", "Health": "생명",
                 "Penetration": "관통", "Rage": "분노", "Resist": "저항", "Revenge": "복수",
                 "Injury": "상처", "Speed": "속도", "Lifesteal": "흡혈", "Protection": "수호",
-                "Torrent": "격류", "Defense": "방어"}
+                "Torrent": "격류", "Defense": "방어", "Reversal": "역습", "Riposte": "응수",
+                "Pursuit": "추격", "Warfare": "개전", "Weakening": "쇠약", "Fervor": "광폭"}
         warehouse = 0
         for item in export["items"]:
             stored = item.get("storage", False)

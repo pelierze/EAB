@@ -35,6 +35,13 @@ def resolve_gear(code):
     return None
 
 
+def is_guardian_unit(unit, equipped_ids):
+    """True for unequipped Guardian units (s-prefix codes outside HEROES)."""
+    code = unit.get("code")
+    return (isinstance(code, str) and code.startswith("s") and code not in HEROES
+            and str(unit.get("id")) not in equipped_ids)
+
+
 def resolve_hero_name(unit, equipped_ids):
     """Return catalog hero name, or code for unidentified playable/equipped units."""
     code = unit.get("code")
@@ -136,6 +143,8 @@ def summarize_skipped(doc):
     equipped_ids = {str(r["p"]) for r in doc["data"] if r.get("p") is not None}
     hero_counts = Counter()
     for unit in doc["units"][0]:
+        if is_guardian_unit(unit, equipped_ids):
+            continue
         if resolve_hero_name(unit, equipped_ids) is None:
             hero_counts[unit.get("code")] += 1
 
