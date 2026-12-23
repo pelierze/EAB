@@ -1,0 +1,21 @@
+[Unit]
+Description=Refresh EAB hero directory from CeciliaBot static resources
+Wants=network-online.target
+After=network-online.target postgresql@18-main.service
+StartLimitIntervalSec=2h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=eabheroes
+ExecStart=/usr/bin/python3 -I -B /opt/eab-heroes/sync.py
+TimeoutStartSec=180
+Restart=on-failure
+RestartSec=15min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=192M

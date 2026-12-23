@@ -1,0 +1,10 @@
+[Unit]
+Description=EAB Thursday hero directory refresh (Korea)
+
+[Timer]
+OnCalendar=Thu *-*-* 21:00:00 Asia/Seoul
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
