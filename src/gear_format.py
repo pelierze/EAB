@@ -1,10 +1,49 @@
 """Map decoded game fields to the Fribbels scanner export format."""
 import math
+import re
 
 from .gear_catalog import GEAR, HEROES
 
 SLOTS = dict(weapon="Weapon", helm="Helmet", armor="Armor", neck="Necklace",
              ring="Ring", boot="Boots")
+SLOT_LETTERS = {"w": "weapon", "h": "helm", "a": "armor", "n": "neck", "r": "ring", "b": "boot"}
+GEAR_PATTERNS = (
+    (re.compile(r"^e(?:c[bdgpqw]|d[bdgw])6([whanrb])(?:_craft)?(?:_chaos)?(_u)?$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 90 if m.group(2) else 85)),
+    (re.compile(r"^eal85([whanrb])(_u)?$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 90 if m.group(2) else 85)),
+    (re.compile(r"^(?:eah|ela|ees|ewc)\d+([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 88)),
+    (re.compile(r"^emp\d+_([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 88)),
+    (re.compile(r"^ecep_([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 88)),
+    (re.compile(r"^econ[a-z]+_\d+([whanrb])_[as]$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 88)),
+)
+
+
+def resolve_gear(code):
+    """Resolve slot and level from the static catalog or verified family rules."""
+    if code in GEAR:
+        return GEAR[code]
+    if isinstance(code, str):
+        for pattern, resolver in GEAR_PATTERNS:
+            match = pattern.match(code)
+            if match:
+                return resolver(match)
+    return None
+
+
+def resolve_hero_name(unit, equipped_ids):
+    """Return catalog hero name, or code for unidentified playable/equipped units."""
+    code = unit.get("code")
+    if code in HEROES:
+        return HEROES[code]
+    if isinstance(code, str) and code and (
+            code.startswith("c") or str(unit.get("id")) in equipped_ids):
+        return code
+    return None
 RANKS = ("Normal", "Good", "Rare", "Heroic", "Epic")
 SETS = dict(acc="Hit", att="Attack", coop="Unity", counter="Counter", cri_dmg="Destruction",
             cri="Critical", immune="Immunity", max_hp="Health",
@@ -55,9 +94,10 @@ def substats(ops):
 
 
 def optimizer_export(doc):
+    equipped_ids = {str(r["p"]) for r in doc["data"] if r.get("p") is not None}
     heroes = []
     for unit in doc["units"][0]:
-        name = HEROES.get(unit["code"])
+        name = resolve_hero_name(unit, equipped_ids)
         if name:
             heroes.append(dict(id=unit["id"], code=unit["code"], name=name,
                                g=unit.get("g"), z=unit.get("z"),
@@ -68,10 +108,11 @@ def optimizer_export(doc):
         code = row["code"]
         grade = row["g"]
         ops = row["op"]
-        if (code not in GEAR or row["f"] not in SETS or grade not in range(1, 6)
+        meta = resolve_gear(code)
+        if (meta is None or row["f"] not in SETS or grade not in range(1, 6)
                 or any(op[0] not in STATS for op in ops)):
             continue
-        slot, level = GEAR[code]
+        slot, level = meta
         kind, base = ops[0][:2]
         # Scanner files report the +15 projection even on unenhanced gear.
         maximum = number(base) * 5
@@ -86,3 +127,76 @@ def optimizer_export(doc):
     if not items:
         raise ValueError("no supported equipment")
     return {"items": items, "heroes": heroes}
+
+
+def summarize_skipped(doc):
+    """Aggregate non-identifying metadata for items/heroes skipped by optimizer_export."""
+    from collections import Counter
+
+    equipped_ids = {str(r["p"]) for r in doc["data"] if r.get("p") is not None}
+    hero_counts = Counter()
+    for unit in doc["units"][0]:
+        if resolve_hero_name(unit, equipped_ids) is None:
+            hero_counts[unit.get("code")] += 1
+
+    reason_counts = Counter()
+    groups = {}
+    skipped_items_total = 0
+
+    for row in doc["data"]:
+        code = row["code"]
+        set_code = row["f"]
+        grade = row["g"]
+        ops = row["op"]
+        reasons = []
+        if resolve_gear(code) is None:
+            reasons.append("unknown_code")
+        if set_code not in SETS:
+            reasons.append("unknown_set")
+        if grade not in range(1, 6):
+            reasons.append("invalid_grade")
+        unknown_stats = tuple(sorted({op[0] for op in ops if op[0] not in STATS}))
+        if unknown_stats:
+            reasons.append("unknown_stat")
+        if not reasons:
+            continue
+        skipped_items_total += 1
+        for r in reasons:
+            reason_counts[r] += 1
+        main_stat = ops[0][0] if ops else None
+        main_base = ops[0][1] if ops and len(ops[0]) >= 2 else None
+        key = (code, set_code, grade, main_stat, main_base, tuple(reasons), unknown_stats)
+        entry = groups.get(key)
+        if entry is None:
+            entry = {
+                "code": code,
+                "set": set_code,
+                "grade": grade,
+                "main_stat": main_stat,
+                "main_base": main_base,
+                "reasons": reasons,
+                "count": 0,
+                "inventory_count": 0,
+                "storage_count": 0,
+            }
+            if unknown_stats:
+                entry["unknown_stats"] = list(unknown_stats)
+            groups[key] = entry
+        entry["count"] += 1
+        if row.get("storage"):
+            entry["storage_count"] += 1
+        else:
+            entry["inventory_count"] += 1
+
+    items_summary = sorted(
+        groups.values(),
+        key=lambda e: (-e["count"], str(e["code"]), str(e["set"])),
+    )
+    hero_codes = dict(sorted(hero_counts.items(), key=lambda kv: (-kv[1], str(kv[0]))))
+    return {
+        "skipped_items_total": skipped_items_total,
+        "by_reason": dict(sorted(reason_counts.items())),
+        "items": items_summary,
+        "skipped_heroes_total": sum(hero_counts.values()),
+        "hero_codes": hero_codes,
+    }

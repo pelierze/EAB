@@ -1,49 +1,31 @@
 """Bounded Windows Pktmon compatibility probe. Aggregate diagnostics only."""
 import ctypes as c
+from collections import deque
 import os
 from pathlib import Path
 import struct
-import subprocess as sp
+from contextlib import contextmanager, nullcontext
 import sys
 import threading
 import time
 import uuid
 
-SYSTEM = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32"
-PKT = str(SYSTEM / "pktmon.exe")
-HIDDEN = getattr(sp, "CREATE_NO_WINDOW", 0)
-
-
-def control(*args):
-    return sp.run([PKT, *args], stdout=sp.PIPE, stderr=sp.STDOUT, timeout=10, creationflags=HIDDEN)
-
-
-
-def text_of(result):
-    for encoding in ('utf8','cp949','cp1252'):
-        try:
-            return ' '.join(result.stdout.decode(encoding).split())
-        except UnicodeError:
-            continue
-    return ''
-
-
-def available(status, filters):
-    return (status.returncode == filters.returncode == 0
-            and text_of(status) in ('패킷 모니터가 실행되고 있지 않습니다.', 'Packet Monitor is not running.')
-            and text_of(filters) in ('패킷 필터: 없음', 'Packet Filters: None'))
+if __package__:
+    from .gear_session import HIDDEN, SYSTEM, PORTS, WAIT_SECONDS, RECORD_SECONDS, session
+else:
+    from gear_session import HIDDEN, SYSTEM, PORTS, WAIT_SECONDS, RECORD_SECONDS, session
 
 
 class Consumer:
     """Use the x64 EVENT_TRACE_LOGFILEW / EVENT_RECORD layout on Windows 10."""
-    def __init__(self, receive):
+    def __init__(self, receive, name):
         if c.sizeof(c.c_void_p) != 8:
             raise RuntimeError("requires 64-bit Python")
         self.api = c.WinDLL('advapi32', use_last_error=True)
         self.api.OpenTraceW.restype = c.c_uint64
         self.api.CloseTrace.argtypes = [c.c_uint64]
         self.config = c.create_string_buffer(448)
-        self.name = c.create_unicode_buffer("E7PktProbe")
+        self.name = c.create_unicode_buffer(name)
         self.errors = self.events = 0
         self.ids = set()
         provider = uuid.UUID("4d4f80d9-c8bd-4d73-bb5b-19c90402c5ac").bytes_le
@@ -66,7 +48,12 @@ class Consumer:
                     self.errors += 1
                     return
                 self.events += 1
-                receive(c.string_at(ptr+34, n))
+                if self.events > 100_000:
+                    self.errors += 1
+                if not self.errors:
+                    # ProcessTrace converts timestamps to Windows FILETIME by default.
+                    stamp = c.c_uint64.from_address(addr+16).value
+                    receive(c.string_at(ptr+34, n), stamp)
             except Exception:
                 self.errors += 1
 
@@ -88,9 +75,6 @@ class Consumer:
         self.api.CloseTrace(self.handle)
         self.thread.join(2)
         return self.ids,self.events,self.errors,getattr(self,'rc',-1)
-
-
-PORTS = (3333, 5222)
 
 
 def segment(packet):
@@ -143,24 +127,88 @@ def tcp_rows():
 
 
 def player_flows(pid):
-    """Match the local socket owner even if a connection closes before ETW flush."""
+    """Snapshot the selected player’s current IPv4 TCP connections."""
     result = set()
     for table in tcp_rows():
-        base = 0
-        owner = struct.unpack_from('<I', table, base+20)[0]
-        src = struct.unpack_from('!H', table, base+16)[0]
+        owner = struct.unpack_from('<I', table, 20)[0]
+        src = struct.unpack_from('!H', table, 16)[0]
         if owner == pid and src in PORTS:
-            dst = struct.unpack_from('!H', table, base+8)[0]
-            result.add((table[base+12:base+16]+table[base+4:base+8], src, dst))
+            dst = struct.unpack_from('!H', table, 8)[0]
+            result.add((table[12:16]+table[4:8], src, dst))
     return result
 
 
-def check_player(pid):
+def foreign_flows(pid):
+    """Snapshot IPv4 TCP connections on game ports owned by other PIDs."""
+    result = set()
+    for table in tcp_rows():
+        owner = struct.unpack_from('<I', table, 20)[0]
+        src = struct.unpack_from('!H', table, 16)[0]
+        if owner != pid and src in PORTS:
+            dst = struct.unpack_from('!H', table, 8)[0]
+            result.add((table[12:16]+table[4:8], src, dst))
+    return result
+
+
+def stitch_boundary(verified_parts, boundary_parts):
+    """Extend a verified byte stream with contiguous opening/closing edge segments."""
+    base = join_segments(verified_parts)
+    if base is None:
+        return None
+    if not boundary_parts:
+        return base
+    origin = min(verified_parts)
+    if max(verified_parts) - origin > 2**31:
+        origin = min(i for i in verified_parts if i >= 2**31)
+
+    def rel(seq):
+        diff = (seq - origin) % 2**32
+        return diff - 2**32 if diff >= 2**31 else diff
+
+    items = [(rel(seq), data) for seq, data in boundary_parts.items()]
+    cur = bytearray(base)
+    cur_start = 0
+
+    def consistent(s, d):
+        end = cur_start + len(cur)
+        ov_start = max(s, cur_start)
+        ov_end = min(s + len(d), end)
+        if ov_start >= ov_end:
+            return True
+        return d[ov_start - s:ov_end - s] == cur[ov_start - cur_start:ov_end - cur_start]
+
+    while True:
+        cur_end = cur_start + len(cur)
+        back = [it for it in items if it[0] < cur_start <= it[0] + len(it[1])]
+        fwd = [it for it in items if it[0] <= cur_end < it[0] + len(it[1])]
+        if back:
+            s, d = min(back, key=lambda it: it[0])
+            if not consistent(s, d):
+                return None
+            cur = bytearray(d[:cur_start - s]) + cur
+            cur_start = s
+            continue
+        if fwd:
+            s, d = max(fwd, key=lambda it: it[0] + len(it[1]))
+            if not consistent(s, d):
+                return None
+            cur.extend(d[cur_end - s:])
+            continue
+        break
+
+    for s, d in items:
+        if not consistent(s, d):
+            return None
+    return bytes(cur)
+
+
+@contextmanager
+def player_process(pid):
     if not 0 < pid < 2**32:
         raise ValueError("bad PID")
     kernel = c.windll.kernel32
     kernel.OpenProcess.restype = c.c_void_p
-    handle = kernel.OpenProcess(0x1000, False, pid)
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)
     if not handle:
         raise RuntimeError("player not running")
     try:
@@ -170,38 +218,140 @@ def check_player(pid):
             raise RuntimeError("unknown player")
         if Path(name.value).name.lower() != "hd-player.exe":
             raise RuntimeError("expected BlueStacks player")
+
+        def alive():
+            return kernel.WaitForSingleObject(c.c_void_p(handle), 0) == 258  # WAIT_TIMEOUT
+
+        if not alive():
+            raise RuntimeError("player not running")
+        yield alive
     finally:
         kernel.CloseHandle(c.c_void_p(handle))
 
 
-WAIT_SECONDS = 60
-RECORD_SECONDS = 300
+MAX_PARTS = 32768
+MAX_GROUPS = 4096
 
 
 class Responses:
     def __init__(self):
         self.flows = set()
+        self.windows = deque(maxlen=1024)
+        self.saw_connection = False
+        self.saw_response = False
         self.first_at = None
         self.wait_until = float("inf")
         self.timed_out = False
+        self.excluded_unverified = False
         self.parts = {}
-        self.total = 0
+        self.total = self.segments = 0
         self.conflicts = set()
+        self.boundary = {}
+        self.boundary_edges = {}
+        self.boundary_total = 0
+        self.boundary_segments = 0
+        self.boundary_conflicts = set()
 
-    def receive(self, packet):
+    def refresh(self, pid):
+        current = player_flows(pid)
+        foreign = foreign_flows(pid)
+        stamp = time.time_ns() // 100 + 116444736000000000
+        self.saw_connection |= bool(current)
+        if self.windows and stamp <= self.windows[-1][2]:
+            self.windows.clear()
+        self.windows.append((current, foreign, stamp))
+        self.flows = current
+
+    def owned_at(self, flow, stamp):
+        if stamp is None:
+            return flow in self.flows
+        # A delayed ETW event must fall between observations of the same
+        # player socket. Never keep a closed socket in the live allowlist.
+        recent = tuple(self.windows)
+        if not recent:
+            return False
+        if stamp >= recent[-1][2]:
+            return stamp - recent[-1][2] <= 2_500_000 and flow in recent[-1][0]
+        for i in range(len(recent)-2, -1, -1):
+            sockets, _, when = recent[i]
+            if when <= stamp:
+                next_sockets, _, next_when = recent[i+1]
+                return 0 < next_when - when <= 2_500_000 and flow in sockets and flow in next_sockets
+        return False
+
+    def boundary_edge(self, flow, stamp):
+        if stamp is None:
+            return None
+        recent = tuple(self.windows)
+        if len(recent) < 2 or stamp < recent[0][2] or stamp >= recent[-1][2]:
+            return None
+        for i in range(len(recent)-2, -1, -1):
+            s0, f0, t0 = recent[i]
+            if t0 <= stamp:
+                s1, f1, t1 = recent[i+1]
+                if not 0 < t1 - t0 <= 2_500_000:
+                    return None
+                if flow not in s0 and flow not in f0 and flow in s1:
+                    return ("open", t1)
+                if flow in s0 and flow not in s1 and flow not in f1:
+                    return ("close", t0)
+                return None
+        return None
+
+    def receive(self, packet, stamp=None):
         parsed = segment(packet)
-        if not parsed or parsed[0] not in self.flows:
+        if not parsed:
             return
+        flow, ack, seq, data = parsed
+        key = flow, ack
         now = time.monotonic()
+        if not self.owned_at(flow, stamp):
+            edge = self.boundary_edge(flow, stamp)
+            if edge is None:
+                self.saw_response = True
+                self.excluded_unverified = True
+                return
+            self.saw_response = True
+            if self.first_at is None:
+                if now >= self.wait_until:
+                    return
+            elif now >= self.first_at + RECORD_SECONDS:
+                return
+            if key not in self.boundary and len(self.boundary) >= MAX_GROUPS:
+                return
+            bparts = self.boundary.setdefault(key, {})
+            if seq not in bparts:
+                if self.boundary_segments >= MAX_PARTS:
+                    return
+                self.boundary_segments += 1
+            old = bparts.get(seq, b'')
+            if not data.startswith(old) and not old.startswith(data):
+                self.boundary_conflicts.add(key)
+            if len(data) > len(old):
+                added = len(data) - len(old)
+                if self.boundary_total + added > 16*1024*1024:
+                    return
+                self.boundary_total += added
+                bparts[seq] = data
+            edges = self.boundary_edges.setdefault(key, {"open": set(), "close": set()})
+            edges[edge[0]].add(edge[1])
+            if (self.first_at is None and (edges["open"] & edges["close"])
+                    and key not in self.boundary_conflicts):
+                self.first_at = now
+            return
         if self.first_at is None:
             if now >= self.wait_until:
                 return
             self.first_at = now
         if now >= self.first_at + RECORD_SECONDS:
             return
-        flow, ack, seq, data = parsed
-        key = flow, ack
+        if key not in self.parts and len(self.parts) >= MAX_GROUPS:
+            raise ValueError("too many responses")
         parts = self.parts.setdefault(key, {})
+        if seq not in parts:
+            self.segments += 1
+            if self.segments > MAX_PARTS:
+                raise ValueError("too many segments")
         old = parts.get(seq, b'')
         if not data.startswith(old) and not old.startswith(data):
             self.conflicts.add(key)
@@ -213,41 +363,35 @@ class Responses:
 
     def blocks(self):
         for key, parts in self.parts.items():
-            if key not in self.conflicts:
-                block = join_segments(parts)
+            if key in self.conflicts:
+                continue
+            bparts = None if key in self.boundary_conflicts else self.boundary.get(key)
+            block = stitch_boundary(parts, bparts)
+            if block and len(block) > 16384:
+                yield block
+        for key, edges in self.boundary_edges.items():
+            if key in self.parts or key in self.conflicts or key in self.boundary_conflicts:
+                continue
+            if edges["open"] & edges["close"]:
+                block = join_segments(self.boundary.get(key, {}))
                 if block and len(block) > 16384:
                     yield block
 
 
-def own_filters(result, ports):
-    entries = [line.split() for line in result.stdout.decode("ascii", "ignore").splitlines()
-               if line.strip() and line.split()[0].isdigit()]
-    return (not result.returncode and bool(ports) and len(entries) == len(ports)
-            and all(fields[1:] == ['E7gear'+str(p), 'TCP', str(p)] for fields, p in zip(entries, ports)))
-
-
-def realtime_only(status):
-    # Windows 10 19045 reports an empty file name for the NUL device.
-    return ('로깅 모드: 실시간 로그 파일: 최대 파일 크기:' in status or
-            'logging mode: real-time log file: maximum file size:' in status.lower())
-
-
-def trace(action):
-    args = ['create','trace','E7PktProbe','-rt','-p','Microsoft-Windows-PktMon','0x10','4']
-    if action == 'stop':
-        args = ['stop','E7PktProbe']
-    return sp.run([str(SYSTEM/'logman.exe'), *args, '-ets'], stdout=sp.DEVNULL,
-                  stderr=sp.DEVNULL, timeout=10, check=True, creationflags=HIDDEN)
-
-
-def record(pid, responses, monitor, consumer, stop, recording):
+def record(pid, responses, monitor, consumer, stop, recording, alive):
     announced = False
     while not (stop and stop.is_set()):
-        if consumer.errors or monitor.poll() is not None:
+        if not alive():
+            raise RuntimeError("player not running")
+        if consumer.errors or not monitor.is_alive():
             raise RuntimeError("capture interrupted")
         now = time.monotonic()
         if responses.first_at is None:
             if now >= responses.wait_until:
+                if responses.saw_response:
+                    raise TimeoutError("unverified flow")
+                if responses.saw_connection:
+                    raise TimeoutError("no trace events")
                 raise TimeoutError("no game packets")
         else:
             if not announced and recording:
@@ -256,72 +400,36 @@ def record(pid, responses, monitor, consumer, stop, recording):
             if now >= responses.first_at + RECORD_SECONDS:
                 responses.timed_out = True
                 return
-        responses.flows.update(player_flows(pid))
-        time.sleep(.08)
+        # Replace instead of accumulating sockets that may be reassigned.
+        responses.refresh(pid)
+        time.sleep(.01)
 
 
 def capture(pid, log, *, dry_run=False, ready=None, stop=None, recording=None):
-    if not available(control('status'), control('filter','list')):
-        raise RuntimeError("busy or unsupported locale")
-    if not dry_run:
-        check_player(pid)
     responses = Responses()
-    ports = []
-    monitor = consumer = None
-    tracing = started = False
-    try:
-        for port in ((59133, 59134) if dry_run else PORTS):
-            if control('filter','add','E7gear'+str(port),'-t','TCP','-p',str(port)).returncode:
-                raise RuntimeError("filter not installed")
-            ports.append(port)
-        if not own_filters(control('filter','list'), ports):
-            raise RuntimeError("filter conflict")
-        monitor = sp.Popen([PKT,'start','--capture','--log-mode','real-time','--file-name','NUL',
-                            '--pkt-size','0'], stdout=sp.DEVNULL, stderr=sp.DEVNULL, creationflags=HIDDEN)
-        time.sleep(1)
-        if monitor.poll() is not None:
-            raise RuntimeError("monitor start failed")
-        started = True
-        status = text_of(control('status'))
-        if not realtime_only(status):
-            raise RuntimeError("unexpected output target")
-        trace('start')
-        tracing = True
-        responses.wait_until = time.monotonic() + WAIT_SECONDS
-        if not dry_run:
-            responses.flows.update(player_flows(pid))
-        consumer = Consumer(responses.receive)
-        print('ready',file=log,flush=True)
-        if dry_run:
-            return
-        if ready and not (stop and stop.is_set()):
-            ready(responses.wait_until)
-        record(pid, responses, monitor, consumer, stop, recording)
-    finally:
+    consumer = None
+    with (nullcontext() if dry_run else player_process(pid)) as alive:
         try:
-            if tracing:
-                trace('stop')
+            with session(dry_run) as (name, monitor):
+                if not dry_run:
+                    if not alive():
+                        raise RuntimeError("player not running")
+                    responses.refresh(pid)
+                consumer = Consumer(responses.receive, name)
+                responses.wait_until = time.monotonic() + WAIT_SECONDS
+                print("ready", file=log, flush=True)
+                if not dry_run:
+                    if ready and not (stop and stop.is_set()):
+                        ready(responses.wait_until)
+                    record(pid, responses, monitor, consumer, stop, recording, alive)
         finally:
-            try:
-                if started:
-                    control('stop')
-                    try:
-                        monitor.wait(timeout=2)
-                    except sp.TimeoutExpired:
-                        monitor.terminate()
-                        monitor.wait(timeout=3)
-            finally:
-                if consumer:
-                    stats = consumer.finish()
-                    print('events', stats, 'flows', len(responses.flows),file=log)
-                if ports and own_filters(control('filter','list'), ports):
-                    control('filter','remove')
-                idle = available(control('status'), control('filter','list'))
-                print('idle', idle,file=log,flush=True)
-                if not idle:
-                    raise RuntimeError("check session state")
-            if consumer and (stats[2] or stats[3]):
-                raise RuntimeError("incomplete event stream")
+            if consumer:
+                stats = consumer.finish()
+                print("events", stats, "flows", len(responses.flows), file=log)
+        if not dry_run and not alive():
+            raise RuntimeError("player not running")
+        if stats[2] or stats[3]:
+            raise RuntimeError("incomplete event stream")
     return responses
 
 

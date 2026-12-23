@@ -103,7 +103,10 @@ logger = logging.getLogger(__name__)
 LOG_SESSION = contextvars.ContextVar("log_session", default="App")
 SUPPORT_URL = "https://buymeacoffee.com/pelierze"
 GITHUB_URL = "https://github.com/pelierze/EAB"
-ENABLE_GEAR_TAB = False
+try:
+    from gear_approval_pin import ENABLE_GEAR_TAB
+except ImportError:
+    ENABLE_GEAR_TAB = False
 
 
 def create_github_icon_image(size: int = 16):

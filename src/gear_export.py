@@ -4,9 +4,6 @@ import csv
 import ctypes
 import io
 import http.client
-import ssl
-from contextlib import contextmanager
-import socket
 import sys
 from datetime import datetime
 import json
@@ -19,11 +16,13 @@ import subprocess
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from tools import gear_pktmon
 from . import i18n
-from .gear_format import optimizer_export
+from .gear_access import prepare, tunnel
+from .gear_signing import headers as signed_headers
+from .gear_format import optimizer_export, summarize_skipped
 
 
 def tr(ko, en):
@@ -63,7 +62,7 @@ def restart(controller, serial, pid):
 
 
 class Incomplete(Exception):
-    pass
+    retry_after = None
 
 
 def gear_dir():
@@ -73,52 +72,43 @@ def gear_dir():
 
 def credentials():
     try:
-        folder = Path(os.environ["LOCALAPPDATA"]) / "EAB" / "gear"
-        ctx = ssl.create_default_context(cafile=folder / "server-public.pem")
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.load_cert_chain(folder / "client.pem", folder / "client.key", password=b"")
-        return ctx
-    except (OSError, KeyError):
+        context = prepare()
+        if not getattr(context, "signing_key", None):
+            raise ValueError("signed installation required")
+        return context
+    except (OSError, KeyError, ValueError):
         raise Incomplete("setup") from None
 
 
-@contextmanager
-def tunnel(cancelled):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    ssh = gear_pktmon.SYSTEM / "OpenSSH" / "ssh.exe"
-    proc = subprocess.Popen(
-        [str(ssh), "-N", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes",
-         "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=10",
-         "-L", f"127.0.0.1:{port}:127.0.0.1:19443", "oci1"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=gear_pktmon.HIDDEN)
-    try:
-        for _ in range(60):
-            if proc.poll() is not None or cancelled.is_set():
-                raise Incomplete("server")
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=.25):
-                    break
-            except OSError:
-                cancelled.wait(.15)
-        else:
-            raise Incomplete("server")
-        yield port
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            proc.wait(timeout=5)
+def likely_game_response(block):
+    """Reject unrelated data locally. A statistical screen, not authentication."""
+    # Gear samples show more byte matches at both 256 and 512 than
+    # adjacent offsets. Reject plaintext, random noise and periodic filler.
+    sample = block[:65536]
+    if len(sample) < 16385 or len(set(sample)) < 224:
+        return False
+
+    def matches(distance):
+        return sum(a == b for a, b in zip(sample, sample[distance:]))
+
+    baseline = max(matches(255), matches(257))
+    low, high = max(len(sample) // 100, baseline * 2), len(sample) // 5
+    return all(low < matches(distance) < high for distance in (256, 512))
 
 
 def export_data(responses, include_storage, ctx, cancelled):
     body = bytearray(b"EAB1")
-    body.append(int(include_storage))
+    # 0 inventory only, 1 required storage, 2 detect storage on the server.
+    body.append(2 if include_storage is None else int(include_storage))
     sizes = []
     for block in responses.blocks():
+        if cancelled.is_set():
+            return
         n = len(block)
-        if not 16384 < n <= 2097153 or (not include_storage and n < 65540):
+        if not 16384 < n <= 2097153 or (include_storage is False and n < 65540):
+            continue
+        if not likely_game_response(block):
+            responses.excluded_unverified = True
             continue
         if len(sizes) >= 6 or len(body)+4+n > 3145728:
             raise Incomplete("limit")
@@ -132,35 +122,50 @@ def export_data(responses, include_storage, ctx, cancelled):
     if cancelled.is_set():
         return
     try:
-        with tunnel(cancelled) as port:
-            return request_export(port, ctx, body, include_storage, cancelled)
+        with tunnel(cancelled, ctx) as tls:
+            return request_export(tls, ctx, body, include_storage, cancelled)
     except (OSError, subprocess.SubprocessError):
         raise Incomplete("server") from None
 
 
-def request_export(port, ctx, body, include_storage, cancelled):
-    conn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=25)
+def request_export(tls, ctx, body, include_storage, cancelled):
+    conn = http.client.HTTPSConnection("127.0.0.1", context=ctx, timeout=25)
     try:
-        conn.connect()
+        conn.sock = tls
         if cancelled.is_set():
             return
-        conn.request("POST", "/v1/gear", body, {"Content-Type": "application/octet-stream"})
+        try:
+            headers = signed_headers(ctx, "/v1/gear", body)
+        except ValueError:
+            raise Incomplete("setup") from None
+        conn.request("POST", "/v1/gear", body, headers)
         res = conn.getresponse()
-        if res.status in (401, 403):
+        if res.status in (401, 409):
+            raise Incomplete("signature")
+        if res.status == 403:
             raise Incomplete("setup")
         if res.status in (429, 503):
-            raise Incomplete("limit")
+            error = Incomplete("limit")
+            delay = res.getheader("Retry-After")
+            if isinstance(delay, str) and delay.isascii() and 0 < len(delay) <= 5 and delay.isdigit():
+                error.retry_after = max(1, int(delay))
+            raise error
         if res.status not in (200, 422) or res.getheader("Content-Type") != "application/json":
             raise Incomplete("server")
         if res.length is None or not 0 < res.length <= 8388608:
             raise Incomplete("server")
         doc = json.loads(res.read())
         if res.status == 422 and doc.get("error") in ("mixed", "storage", "login"):
+            reason = doc.get("reason")
+            if isinstance(reason, str) and reason in VALIDATION_ERRORS:
+                raise Incomplete(reason)
             raise Incomplete(doc["error"])
         if (res.status != 200 or doc.get("status") != "SUCCESS"
-                or doc["storageIncluded"] is not include_storage or not doc["units"][0]
+                or type(doc["storageIncluded"]) is not bool
+                or (include_storage is not None and doc["storageIncluded"] is not include_storage)
+                or not doc["units"][0]
                 or not doc["data"] or not isinstance(doc["exclusive"], list)
-                or any(bool(x.get("storage")) for x in doc["data"]) != include_storage):
+                or any(bool(x.get("storage")) for x in doc["data"]) != doc["storageIncluded"]):
             raise Incomplete("server")
         return {k: doc[k] for k in ("status", "units", "data", "exclusive", "storageIncluded")}
     except (OSError, http.client.HTTPException, ValueError, AttributeError, KeyError, IndexError, TypeError):
@@ -223,14 +228,24 @@ def collect(controller, options, stop, cancelled, post):
                     save_export(path, export)
                 except OSError:
                     raise Incomplete("save") from None
+                skipped = summarize_skipped(result)
+                if skipped["skipped_items_total"] or skipped["skipped_heroes_total"]:
+                    try:
+                        diag_dir = folder / "diagnostics"
+                        diag_dir.mkdir(exist_ok=True)
+                        save_export(diag_dir / f"{path.stem}-skipped.json", skipped)
+                    except OSError:
+                        pass
                 items, heroes = export["items"], export["heroes"]
-                post("result", (export, storage, len(result["data"]) - len(items),
-                                len(result["units"][0]) - len(heroes), path.name))
+                post("result", (export, result["storageIncluded"], len(result["data"]) - len(items),
+                                len(result["units"][0]) - len(heroes), path.name,
+                                response.excluded_unverified))
     except Incomplete as exc:
-        post(str(exc), None)
+        post(str(exc), exc.retry_after)
     except Exception as exc:
-        key = {"no game packets": "no_packets", "busy or unsupported locale": "busy", "check session state": "cleanup",
-               "restart failed": "restart", "wrong player": "player"}.get(str(exc), "failure")
+        key = {"no game packets": "no_packets", "unverified flow": "unverified_flow",
+               "no trace events": "no_events", "busy or unsupported locale": "busy", "check session state": "cleanup",
+               "player not running": "player", "restart failed": "restart", "wrong player": "player"}.get(str(exc), "failure")
         post(key, None)
     finally:
         post("done", None)
@@ -241,20 +256,51 @@ def busy(app):
             any(s.is_running or (s.bot_thread and s.bot_thread.is_alive()) for s in app.sessions))
 
 
+VALIDATION_ERRORS = {
+    "LOGIN_FRAME_INVALID": ("로그인 응답 프레임 경계가 일치하지 않습니다.", "Login response frame boundary is invalid."),
+    "LOGIN_DECOMPRESS_FAILED": ("로그인 응답 압축 해제에 실패했습니다.", "Failed to decompress login response."),
+    "LOGIN_MSGPACK_INVALID": ("로그인 응답 직렬화 형식을 해석할 수 없습니다.", "Login response serialization format is invalid."),
+    "LOGIN_MSGPACK_TRUNCATED": ("로그인 응답 데이터가 중간에 잘렸습니다.", "Login response data is truncated."),
+    "LOGIN_MSGPACK_DEPTH": ("로그인 응답 중첩 깊이가 한도를 초과했습니다.", "Login response nesting exceeded limit."),
+    "LOGIN_MSGPACK_FLOAT": ("로그인 응답에 유효하지 않은 숫자가 있습니다.", "Login response contains an invalid number."),
+    "LOGIN_MSGPACK_SIZE": ("로그인 응답 컬렉션 크기가 한도를 초과했습니다.", "Login response collection exceeded limit."),
+    "LOGIN_MSGPACK_KEY": ("로그인 응답 맵 키 형식이 올바르지 않습니다.", "Login response map key is invalid."),
+    "LOGIN_MSGPACK_TAG": ("로그인 응답에 지원되지 않는 데이터 태그가 있습니다.", "Login response contains an unsupported data tag."),
+    "LOGIN_MSGPACK_TRAILING": ("로그인 응답 끝에 예상 외 데이터가 남아 있습니다.", "Login response contains trailing data."),
+    "LOGIN_MSGPACK_UTF8": ("로그인 응답 문자열 인코딩을 해석할 수 없습니다.", "Login response text encoding is invalid."),
+    "LOGIN_MISSING": ("로그인 응답 형식을 확인할 수 없습니다.", "Login response not recognized."),
+    "LOGIN_FAILED": ("게임 로그인에 성공하지 못했습니다.", "Game login was unsuccessful."),
+    "ACCOUNT_MISSING": ("로그인 응답에 계정 정보가 없거나 형식이 다릅니다.", "Account data is missing or invalid."),
+    "ACCOUNT_UPDATE_ONLY": ("계정 변경 내역만 확인됐습니다. 전체 로그인 정보가 필요합니다.", "Only account changes were received. A full login is required."),
+    "HERO_EMPTY": ("영웅 목록이 없거나 비어 있습니다.", "Hero list is missing or empty."),
+    "HERO_INVALID": ("영웅 데이터 형식이 올바르지 않습니다.", "Invalid hero data."),
+    "HERO_ID_MISMATCH": ("영웅 목록의 ID가 일치하지 않습니다.", "Hero IDs do not match."),
+    "GEAR_EMPTY": ("일반 장비 목록이 없거나 비어 있습니다.", "Regular gear list is missing or empty."),
+    "GEAR_INVALID": ("장비 데이터 형식이 올바르지 않습니다.", "Invalid gear data."),
+    "GEAR_ID_MISMATCH": ("장비 목록의 ID가 일치하지 않습니다.", "Gear IDs do not match."),
+    "GEAR_OPTION_INVALID": ("장비 옵션 형식이 올바르지 않습니다.", "Invalid gear option format."),
+    "HERO_MISMATCH": ("장비를 착용한 영웅이 영웅 목록에 없습니다.", "Equipped hero is missing from the roster."),
+}
+
 ERRORS = {
-    "no_packets": ("1분 동안 에픽세븐 응답을 받지 못했습니다. 게임을 재실행해 다시 시도하세요.", "No Epic Seven traffic in 60 seconds. Restart the game and retry."),
+    **VALIDATION_ERRORS,
+    "no_packets": ("1분 동안 게임 연결을 찾지 못했습니다. 재실행 후 타이틀 화면을 눌러 로비까지 진입하세요.", "No game connection in 60 seconds. Tap the title screen after restart and enter the lobby."),
+    "no_events": ("게임 연결은 확인했지만 Windows에서 응답을 수집하지 못했습니다. 게임이 로비까지 진입했는지 확인하세요.", "Game connection detected, but Windows captured no response. Check that you reached the lobby."),
+    "unverified_flow": ("선택한 블루스택의 응답인지 확인하지 못했습니다. 다른 인스턴스를 닫고 다시 시도하세요.", "Could not verify the selected BlueStacks connection. Close other instances and retry."),
     "save": ("EAB의 gears 폴더에 쓸 수 없습니다. 쓰기 권한을 확인하세요.", "Cannot write to the EAB gears folder."),
     "format": ("변환 가능한 장비가 없습니다.", "No compatible equipment found."),
-    "setup": ("해석 서버 설정과 유효한 설치 인증서가 필요합니다.", "Server configuration and a valid installation certificate are required."),
-    "server": ("OCI 서버 연결 또는 응답 확인에 실패했습니다. oci1 SSH 연결과 인증서를 확인하세요.", "Check the oci1 SSH connection and certificates."),
+    "signature": ("서명 또는 중복 요청 오류입니다. Windows 시각을 동기화하고 새로 수집하세요.",
+                  "Signature or duplicate request error. Sync the Windows clock and start a new capture."),
+    "setup": ("인증서 만료·차단 또는 키 유실 시 관리자에게 기존 설치 폐기와 새 초대를 요청하세요.", "If expired, blocked or missing keys, ask the administrator to revoke this PC and send a new invitation."),
+    "server": ("장비 서버에 연결할 수 없습니다. 네트워크와 설치 인증서 상태를 확인하세요.", "Check your network and installation certificates."),
     "limit": ("요청 크기 또는 사용량 제한입니다. 잠시 후 다시 시도하세요.", "Size or rate limit reached. Try later."),
     "admin": ("관리자 권한이 필요합니다.", "Administrator privileges required."),
     "player": ("블루스택 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요.", "Run one BlueStacks instance or check its local ADB connection."),
     "busy": ("다른 수집 세션이 있거나 지원되지 않는 Windows 환경입니다.", "Another session is active or this Windows configuration is unsupported."),
     "login": ("로그인 응답이 없습니다. 수집 시작 후 게임을 다시 실행하세요.", "No login response. Restart the game after starting collection."),
-    "storage": ("창고 응답이 없습니다. 창고를 열거나 창고 포함을 해제하고 다시 시도하세요.", "Storage missing. Open storage during collection or retry without it."),
+    "storage": ("창고 응답을 확인하지 못했습니다. 창고를 열고 로딩이 끝난 뒤 수집을 종료하세요.", "Let equipment storage finish loading before ending collection."),
     "restart": ("게임 재실행에 실패했습니다. 직접 재실행으로 다시 시도하세요.", "Game restart failed. Retry with manual restart."),
-    "cleanup": ("Windows 패킷 모니터의 종료 상태를 확인하세요.", "Check Windows Packet Monitor status."),
+    "cleanup": ("캡처 정리를 확인할 수 없어 전송하지 않았습니다. 다른 진단 도구를 중지하지 말고 Pktmon 상태와 필터를 확인하세요.", "Cleanup unconfirmed. Nothing was sent. Check Pktmon status and filters without stopping other diagnostics."),
     "mixed": ("서로 맞지 않는 데이터입니다. 한 계정으로 다시 시도하세요.", "Inconsistent records. Retry with one account."),
     "failure": ("장비 추출에 실패했습니다. 블루스택 연결과 Windows 권한을 확인하세요.", "Export failed. Check BlueStacks and Windows permissions."),
 }
@@ -308,7 +354,7 @@ class GearList:
             owner = item["ingameEquippedId"]
             if stored:
                 warehouse += 1
-                state = tr("꺼낸 후 착용", "Withdraw first")
+                state = tr("장비 보관함", "Equipment storage")
             elif owner == "undefined":
                 state = tr("미착용", "Unequipped")
             else:
@@ -339,6 +385,8 @@ class GearTab:
         self.messages = queue.Queue()
         self.stop = threading.Event()
         self.cancelled = threading.Event()
+        self.cleanup_warning = False
+        self.completion_warnings = []
         self.deadline = None
         self.labels = []
 
@@ -350,23 +398,10 @@ class GearTab:
         label("장비 추출", "Gear export", font=("Segoe UI", 16, "bold"))
         label("관리자 권한으로 EAB를 실행하고 블루스택에서 전투를 마쳐 주세요. 직접 재실행할 때는 블루스택을 하나만 열어 두세요.",
               "Run EAB as administrator and finish battles in BlueStacks. Keep one instance open for manual restart.")
-        label("추출을 시작하면 1분 안에 에픽세븐을 재실행하세요. 로그인 후 로비가 뜨면 수집 종료를 누르세요. 창고를 포함하려면 종료 전에 장비 창고를 열고 로딩을 기다리세요.",
-              "Restart Epic Seven within a minute of starting. Finish collection after login. For storage, open the equipment storage and let it load first.")
+        label("게임 재실행 후 타이틀 화면을 눌러 로비에 진입하세요. 수집 종료 전에 장비 창고를 열고 로딩을 기다리면 창고 장비도 자동으로 포함됩니다.",
+              "After restart, tap the title screen and enter the lobby. Open equipment storage and let it load before finishing to include it automatically.")
         self.source = ttk.Combobox(self.panel, state="readonly", width=36)
         self.source.pack(anchor="w", pady=6)
-        self.storage = tk.BooleanVar(self.panel, False)
-        self.consent = tk.BooleanVar(self.panel, False)
-        self.boxes = []
-        for var, ko, en in (
-            (self.storage, "창고 장비 포함", "Include storage"),
-            (self.consent, "계정 정보가 포함될 수 있는 게임 응답을 OCI 해석 서버로 전송하는 데 동의합니다.",
-             "I agree to send game responses that may contain account data to the OCI decoder.")):
-            box = ttk.Checkbutton(self.panel, variable=var, command=self.update_start)
-            box.pack(anchor="w", pady=4)
-            self.labels.append((box, ko, en))
-            self.boxes.append(box)
-        label("첫 응답 후 5분이 지나면 자동 종료하고 전송합니다. 전송 후에는 회수할 수 없습니다. 일반 장비와 영웅을 gears 폴더에 저장합니다.",
-              "After 5 minutes of recording, collection ends and uploads automatically. Uploads cannot be recalled. Regular gear and heroes are saved in gears.")
         self.progress = ttk.Progressbar(self.panel, maximum=100)
         self.progress.pack(fill="x", pady=(12, 6))
         self.status = tk.StringVar(self.panel)
@@ -380,9 +415,34 @@ class GearTab:
         folder = ttk.Button(bar, command=self.open_folder)
         folder.pack(side="right")
         self.labels.extend([(self.cancel, "취소", "Cancel"), (folder, "저장 폴더 열기", "Open gears folder")])
+        register = ttk.Button(bar, command=self.registration)
+        register.pack(side="right", padx=6)
+        self.labels.append((register, "설치 등록", "Register PC"))
         self.gear_list = GearList(self.panel)
         self.translate()
         self.idle()
+        from .gear_access import folder
+        if (folder().parent / "enrollment-v1" / "approval.json").exists():
+            threading.Thread(target=self.check_renewal, daemon=True).start()
+            self.panel.after(200, self.renewal_notice)
+
+    def check_renewal(self):
+        try:
+            ctx = credentials()
+            remaining = getattr(ctx, "expires", 0) - time.time()
+            if remaining <= 30*86400:
+                self.renewal_message = tr("인증서 갱신 대기 중입니다. 만료 전 관리자의 발급 상태를 확인하세요.",
+                                          "Renewal pending. Check with the administrator before expiry.")
+        except Incomplete:
+            self.renewal_message = tr(*ERRORS["setup"])
+        finally:
+            self.renewal_finished = True
+
+    def renewal_notice(self):
+        if not getattr(self, "renewal_finished", False):
+            self.panel.after(500, self.renewal_notice)
+        elif not self.thread and getattr(self, "renewal_message", None):
+            self.status.set(self.renewal_message)
 
     def translate(self):
         if self.gear_list.result:
@@ -397,6 +457,56 @@ class GearTab:
         self.source.current(max(0, selected))
         self.primary.configure(text=tr("수집 종료", "Finish collection") if self.thread else tr("장비 추출", "Export gear"))
 
+    def registration(self):
+        if self.thread:
+            return
+        from . import gear_enrollment as enrollment
+        from .gear_access import folder
+        root = folder().parent / "enrollment-v1"
+        if (root / "approval.json").exists():
+            try:
+                from .gear_access import tls_context
+                tls_context()
+                status = tr("등록 완료", "Registered")
+            except Exception:
+                status = tr("등록 정보 오류 또는 만료", "Registration invalid or expired")
+        elif (root / "request.dpapi").exists():
+            status = tr("승인 대기 중", "Awaiting approval")
+        else:
+            status = tr("새 설치 등록", "New registration")
+        prompt = tr("초대 또는 승인 파일을 여세요. 같은 초대로 요청을 다시 저장할 수 있습니다. "
+                    "재등록하려면 관리자에게 기존 설치 폐기를 요청하고 EAB를 닫은 뒤 "
+                    "%LOCALAPPDATA%/EAB/gear/enrollment-v1 폴더를 별도 보관하고 새 초대를 받으세요.",
+                    "Open an invitation or approval. Reopen the invitation to export a pending request. "
+                    "To register again, ask the administrator to revoke this PC, close EAB, move "
+                    "%LOCALAPPDATA%/EAB/gear/enrollment-v1 aside and obtain a new invitation.")
+        if not messagebox.askokcancel(status, prompt, parent=self.panel):
+            return
+        file = filedialog.askopenfilename(parent=self.panel, title=status, filetypes=[("JSON", "*.json")])
+        if not file:
+            return
+        try:
+            package = enrollment.read_package(Path(file))
+            if package["kind"] == "invite":
+                request = enrollment.begin(package)
+                destination = filedialog.asksaveasfilename(parent=self.panel, defaultextension=".json",
+                    initialfile="request.json", title=tr("새 요청 파일 저장", "Save new request"))
+                if not destination:
+                    return
+                enrollment.save_new(Path(destination), enrollment.encode(request))
+                result = tr("승인 대기 중입니다. 요청 파일을 보내고 별도 경로로 지문을 확인하세요.",
+                            "Awaiting approval. Send the request and confirm this fingerprint separately.")
+                result += "\n" + enrollment.verify_request(request)
+            else:
+                enrollment.install(package)
+                result = tr("이 PC가 등록됐습니다.", "This PC is registered.")
+            messagebox.showinfo(self.title, result, parent=self.panel)
+        except Exception:
+            messagebox.showerror(self.title, tr(
+                "등록 실패. 파일과 만료일, Windows 계정 및 키 보호 지원 여부를 확인하세요. 기존 파일은 덮어쓸 수 없습니다.",
+                "Registration failed. Check the file, expiry, Windows user and key protection support. "
+                "Existing files cannot be overwritten."), parent=self.panel)
+
     def open_folder(self):
         try:
             gear_dir().mkdir(exist_ok=True)
@@ -404,22 +514,14 @@ class GearTab:
         except OSError:
             messagebox.showerror(self.title, tr(*ERRORS["save"]), parent=self.panel)
 
-    def update_start(self):
-        if not self.thread:
-            self.primary.configure(state="normal" if self.consent.get() else "disabled")
-
     def idle(self):
         self.app.gear_active = self.thread = self.deadline = None
         self.source.configure(state="readonly")
-        for box in self.boxes:
-            box.configure(state="normal")
         self.cancel.configure(state="disabled")
-        self.primary.configure(text=tr("장비 추출", "Export gear"), command=self.start)
-        self.consent.set(False)
-        self.update_start()
+        self.primary.configure(text=tr("장비 추출", "Export gear"), command=self.start, state="normal")
 
     def start(self):
-        if self.thread or not self.consent.get():
+        if self.thread:
             return
         if busy(self.app):
             messagebox.showinfo(self.title, tr("매크로 또는 업데이트를 먼저 종료하세요.",
@@ -443,14 +545,15 @@ class GearTab:
         self.gear_list.clear()
         self.stop.clear()
         self.cancelled.clear()
+        self.cleanup_warning = False
         self.progress.configure(value=0)
         self.status.set(tr("수집 준비 중", "Preparing capture"))
-        for widget in (self.primary, self.source, *self.boxes):
+        for widget in (self.primary, self.source):
             widget.configure(state="disabled")
         self.cancel.configure(state="normal")
         self.app.gear_active = self
         self.thread = threading.Thread(target=collect, args=(
-            controller, (serial, index > 0, self.storage.get()), self.stop, self.cancelled,
+            controller, (serial, index > 0, None), self.stop, self.cancelled,
             lambda key, value: self.messages.put((key, value))), daemon=False)
         self.thread.start()
         self.panel.after(150, self.poll)
@@ -473,13 +576,18 @@ class GearTab:
             key, value = self.messages.get_nowait()
             self.deadline = None
             if key == "done":
-                if self.cancelled.is_set():
+                if self.cancelled.is_set() and not self.cleanup_warning:
                     self.status.set(tr("추출을 취소했습니다.", "Export cancelled."))
+                if self.completion_warnings and not self.cancelled.is_set():
+                    messagebox.showwarning(self.title, "\n\n".join(self.completion_warnings), parent=self.panel)
+                self.completion_warnings.clear()
                 self.idle()
                 if self.exit_app:
                     self.app.root.after_idle(self.app._on_closing)
                 return
-            if self.cancelled.is_set():
+            if key == "cleanup":
+                self.cleanup_warning = True
+            elif self.cancelled.is_set():
                 continue
             if key in ("ready", "recording"):
                 if not self.stop.is_set():
@@ -489,22 +597,33 @@ class GearTab:
                         self.primary.configure(text=tr("수집 종료", "Finish collection"), state="normal", command=self.finish)
             elif key == "timeout":
                 self.primary.configure(state="disabled")
-                messagebox.showwarning(self.title, tr(
+                self.completion_warnings.append(tr(
                     "5분이 지나 수집을 자동 종료했습니다. 일부 장비 데이터가 누락될 수 있습니다.",
-                    "Collection ended automatically after 5 minutes. Gear data may be incomplete."), parent=self.panel)
+                    "Collection ended automatically after 5 minutes. Gear data may be incomplete."))
             elif key == "processing":
                 self.primary.configure(state="disabled")
                 self.cancel.configure(state="disabled")
                 self.status.set(tr("OCI에서 해석 중입니다.", "Decoding on OCI."))
             elif key == "result":
                 self.progress.configure(value=100)
-                export, included, missing_items, missing_heroes, filename = value
+                export, included, missing_items, missing_heroes, filename, excluded = value
                 self.gear_list.show(export, included)
                 self.status.set(tr("장비 {}개 · 영웅 {}명 저장   (미확인 장비 {}개 · 영웅 {}명 제외)\ngears/{}",
                                    "Saved {} items and {} heroes. Skipped {} unknown items and {} heroes.\ngears/{}").format(
                     len(export["items"]), len(export["heroes"]), missing_items, missing_heroes, filename))
+                if excluded:
+                    self.completion_warnings.append(tr(
+                        "장비 추출을 완료하고 결과를 저장했습니다.\n\n"
+                        "에픽세븐 응답인지 확인할 수 없는 데이터는 전송 대상에서 제외했습니다. "
+                        "장비가 누락됐다면 블루스택에서 다른 앱을 닫고 다시 추출해 주세요.",
+                        "Gear export complete. The results were saved.\n\n"
+                        "Unverified responses were excluded from the upload. If any gear is missing, "
+                        "close other apps in BlueStacks and try again."))
             else:
                 text = tr(*ERRORS.get(key, ERRORS["failure"]))
+                if key == "limit" and value:
+                    text = tr("요청 한도에 도달했습니다. {}초 후 다시 추출해 주세요. 자동 재전송하지 않습니다.",
+                              "Rate limit reached. Export again in {} seconds. No automatic retry.").format(value)
                 self.status.set(text)
                 messagebox.showerror(self.title, text, parent=self.panel)
         if self.deadline is not None:

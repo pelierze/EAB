@@ -35,12 +35,23 @@ datas = collect_images() + collect_runtime_files(SPECPATH) + [
     includes=['config.yaml', 'models/*.onnx'],
 )
 
+# Only the public Ed25519 pin goes into the frozen PYZ. Unpinned builds reject invitations.
+pin = os.environ.get("EAB_APPROVAL_PUBLIC_HEX", "")
+if pin and (len(pin) != 64 or len(bytes.fromhex(pin)) != 32):
+    raise ValueError("invalid approval public key")
+pin_root = os.path.join(workpath, "approval")
+os.makedirs(pin_root, exist_ok=True)
+with open(os.path.join(pin_root, "gear_approval_pin.py"), "w", encoding="ascii") as output:
+    output.write("PIN = " + repr(pin or None) + "\n")
+    output.write("ENABLE_GEAR_TAB = " + repr(bool(pin) and os.environ.get("EAB_GEAR_TRIAL") == "1"))
+
 a = Analysis(
     ['main.py'],
-    pathex=[],
+    pathex=[pin_root],
     binaries=[],
     datas=datas,
     hiddenimports=[
+        'src.gear_enrollment', 'src.gear_signing', 'src.gear_access', 'gear_approval_pin', 'win32security', 'win32file', 'paramiko',
         'cv2', 'numpy', 'PIL', 'tkinter', 'rapidocr_onnxruntime',
     ] + collect_submodules('src.backend') + collect_submodules('src.core', filter=lambda name: name != 'src.core.process_guard') + collect_submodules('src.display') + collect_submodules('src.event') + collect_submodules('src.finder'),
     hookspath=[],
@@ -81,7 +92,7 @@ exe = EXE(
     upx=False,
     console=False,
     icon='assets/icons/app_icon_multi_size.ico',
-    version='file_version_info.txt',
+    version=os.environ.get('EAB_VERSION_FILE', 'file_version_info.txt'),
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -89,14 +100,14 @@ exe = EXE(
     entitlements_file=None,
 )
 updater_analysis = Analysis(['updater_main.py'], pathex=[], binaries=[], datas=[],
-                            hiddenimports=[], hookspath=[], runtime_hooks=[], excludes=[], noarchive=False)
+                            hiddenimports=[], hookspath=[], runtime_hooks=[], excludes=['gear_private', 'tools.gear_offline', 'tools.gear_verify'], noarchive=False)
 updater_pyz = PYZ(updater_analysis.pure)
 updater_exe = EXE(updater_pyz, updater_analysis.scripts, updater_analysis.binaries,
                   updater_analysis.datas, [], name='EAB-Updater',
                   console=False, upx=False, icon='assets/icons/app_icon_multi_size.ico')
 
 launcher_analysis = Analysis(['legacy_launcher.py'], pathex=[], binaries=[], datas=[],
-                             hiddenimports=[], hookspath=[], runtime_hooks=[], excludes=[], noarchive=False)
+                             hiddenimports=[], hookspath=[], runtime_hooks=[], excludes=['gear_private', 'tools.gear_offline', 'tools.gear_verify'], noarchive=False)
 launcher_pyz = PYZ(launcher_analysis.pure)
 launcher_exe = EXE(launcher_pyz, launcher_analysis.scripts, [], exclude_binaries=True,
                    name='SecretShopBot-E7', console=False, upx=False,

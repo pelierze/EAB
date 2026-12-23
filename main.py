@@ -62,8 +62,14 @@ def main():
     log_dir = project_root / "logs"
     log_dir.mkdir(exist_ok=True)
     
-    # Windows 환경에서 항상 관리자 권한(UAC) 확인 및 자동 승격 실행
-    if sys.platform == "win32":
+    # 업데이터가 시작 응답을 기다리는 동안에는 같은 프로세스와 권한을 유지한다.
+    ready = None
+    if len(sys.argv) == 3 and sys.argv[1] == '--update-ready':
+        ready = Path(sys.argv[2]).resolve()
+        if not ready.parent.name.startswith('.e7-update-') or ready.name != 'app-ready':
+            raise ValueError('Invalid update acknowledgement path')
+
+    if sys.platform == "win32" and ready is None:
         import ctypes
         if not ctypes.windll.shell32.IsUserAnAdmin():
             startup_logger.info('Requesting administrator elevation')
@@ -88,15 +94,12 @@ def main():
     # GUI 실행
     from src.gui import run_gui
     startup_logger.info('GUI module loaded; entering application')
-    ready = None
-    if len(sys.argv) == 3 and sys.argv[1] == '--update-ready':
-        ready = Path(sys.argv[2]).resolve()
-        if not ready.parent.name.startswith('.e7-update-') or ready.name != 'app-ready':
-            raise ValueError('Invalid update acknowledgement path')
     run_gui(update_ready=ready)
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     from src.runtime_diagnostics import diagnostic_logger, diagnostic_path
     startup_logger = diagnostic_logger('startup')
     startup_logger.info('Application starting: executable=%s; frozen=%s; arguments=%s',

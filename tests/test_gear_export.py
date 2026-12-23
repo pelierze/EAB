@@ -1,4 +1,6 @@
+from contextlib import contextmanager, nullcontext
 import io
+import random
 import json
 from pathlib import Path
 import struct
@@ -11,6 +13,18 @@ from src import gear_export as ge
 
 
 class ExportTests(unittest.TestCase):
+    def test_validation_reason_and_legacy_fallback(self):
+        with patch.object(ge, "signed_headers", return_value={}), \
+                patch.object(ge.http.client, "HTTPSConnection") as https:
+            for reason, expected in [("GEAR_ID_MISMATCH", "GEAR_ID_MISMATCH"),
+                                     ("unknown", "login"), (None, "login")]:
+                raw = json.dumps({"error": "login", "reason": reason}).encode()
+                https.return_value.getresponse.return_value = Mock(
+                    status=422, length=len(raw), read=lambda: raw,
+                    getheader=lambda _: "application/json")
+                with self.assertRaisesRegex(ge.Incomplete, "^" + expected + "$"):
+                    ge.request_export(None, None, b"", None, threading.Event())
+
     def test_unconfigured_and_not_admin(self):
         for admin, key in ((False, "admin"), (True, "setup")):
             post = Mock()
@@ -46,21 +60,49 @@ class ExportTests(unittest.TestCase):
         monitor.poll.return_value = None
         consumer = Mock()
         consumer.finish.return_value = (set(), 0, 0, 0)
-        control = Mock(return_value=Mock(returncode=0, stdout=b""))
-        trace = Mock()
-        with patch.multiple(pkt, control=control, available=Mock(return_value=True), check_player=Mock(),
-                            own_filters=Mock(return_value=True), realtime_only=Mock(return_value=True),
-                            trace=trace, player_flows=lambda pid: set(), Consumer=Mock(return_value=consumer)), \
-                patch.object(pkt.sp, "Popen", return_value=monitor), patch.object(pkt.time, "sleep"):
+        exit_guard = Mock()
+
+        @contextmanager
+        def session(dry_run):
+            try:
+                yield "test", monitor
+            finally:
+                exit_guard()
+
+        with patch.multiple(pkt, session=session, player_process=lambda _: nullcontext(lambda: True),
+                            player_flows=lambda pid: set(), Consumer=Mock(return_value=consumer)):
             with self.assertRaisesRegex(RuntimeError, "restart failed"):
                 pkt.capture(123, io.StringIO(), ready=Mock(side_effect=RuntimeError("restart failed")))
-            self.assertEqual(trace.call_args_list, [call("start"), call("stop")])
-            control.assert_any_call("filter", "remove")
+            exit_guard.assert_called_once()
             consumer.finish.assert_called_once()
+            monitor.is_alive.return_value = False
+            with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
+                pkt.capture(123, io.StringIO())
+
+    def test_unrelated_data_never_enters_tunnel(self):
+        with patch.object(ge, "tunnel") as tunnel:
+            for b in (b"Z"*72000, random.Random(7).randbytes(72000), bytes(range(256))*300):
+                with self.assertRaisesRegex(ge.Incomplete, "login"):
+                    ge.export_data(Mock(blocks=lambda: [b]), False, None, threading.Event())
+            tunnel.assert_not_called()
+
+    def test_mixed_samples(self):
+        data = bytearray(random.Random(8).randbytes(72000))
+        for i in range(512, len(data), 16):
+            data[i] = data[i-256]
+        with patch.object(ge, "tunnel"), patch.object(ge, "request_export") as send:
+            ge.export_data(Mock(blocks=lambda: [b"Z"*72000, data]), False, None, threading.Event())
+            self.assertEqual(send.call_args.args[2][9:], data)
+
+    def test_lost_player(self):
+        pkt = ge.gear_pktmon
+        with self.assertRaisesRegex(RuntimeError, "player not running"):
+            pkt.record(1, Mock(), Mock(), Mock(), None, None, lambda: False)
 
     def test_fail_closed(self):
+        self.enterContext(patch.object(ge, "signed_headers", return_value={}))
         responses = Mock()
-        with patch.object(ge, "tunnel"), patch.object(ge.http.client, "HTTPSConnection") as https:
+        with patch.object(ge, "likely_game_response", return_value=True), patch.object(ge, "tunnel"), patch.object(ge.http.client, "HTTPSConnection") as https:
             conn = https.return_value
             for blocks, key in [([], "login"), ([bytes(66000)], "storage"), ([bytes(66000)]*7, "limit")]:
                 responses.blocks.return_value = blocks
@@ -96,24 +138,25 @@ class ExportTests(unittest.TestCase):
             responses.receive(frame)
             self.assertIsNone(responses.first_at)
             with self.assertRaisesRegex(TimeoutError, "no game packets"):
-                pkt.record(1, responses, monitor, consumer, stop, recording)
+                pkt.record(1, responses, monitor, consumer, stop, recording, lambda: True)
             clock.return_value = 59
             responses.receive(frame)
             clock.return_value = 358
             responses.receive(packet(2, b"y"))
             with patch.object(pkt, "player_flows", return_value=set()), patch.object(pkt.time, "sleep", side_effect=lambda _: stop.set()):
-                pkt.record(1, responses, monitor, consumer, stop, recording)
+                pkt.record(1, responses, monitor, consumer, stop, recording, lambda: True)
             recording.assert_called_once_with(59)
+            self.assertFalse(responses.flows)
             self.assertFalse(responses.timed_out)
             stop.clear()
             clock.return_value = 359
             responses.receive(packet(3, b"z"))
-            pkt.record(1, responses, monitor, consumer, stop, None)
+            pkt.record(1, responses, monitor, consumer, stop, None, lambda: True)
             self.assertTrue(responses.timed_out)
             self.assertEqual(responses.total, 2)
 
     def test_timeout_warning_and_save(self):
-        result = dict(units=[[dict(code="c1144", id=12, g=5, z=3)]],
+        result = dict(storageIncluded=False, units=[[dict(code="c1144", id=12, g=5, z=3)]],
                       data=[dict(code="e1j6w", id=7, g=5, f="set_speed", p=12,
                                  op=[["att", 95], ["att_rate", .08], ["att_rate", .04]])])
         for expired in (True, False):
@@ -133,6 +176,129 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(item["main"]["value"], 475)
                 self.assertEqual(item["ingameEquippedId"], "12")
                 self.assertEqual(item["substats"][0]["value"], 12)
+                self.assertFalse((Path(d)/"gears"/"diagnostics").exists())
+
+    def test_skipped_diagnostics_summary(self):
+        result = dict(
+            storageIncluded=True,
+            units=[
+                [
+                    dict(code="c1144", id=12, g=5, z=3),
+                    dict(code="c9999_new", id=888777, g=5, z=0),
+                    dict(code="c9999_new", id=888778, g=5, z=0),
+                    dict(code="s0001", id=777666, g=5, z=0),
+                ]
+            ],
+            data=[
+                dict(code="e1j6w", id=100001, g=5, f="set_speed", p=12,
+                     op=[["att", 95], ["att_rate", .08]]),
+                dict(code="efuture_99x", id=999111, g=5, f="set_speed", p=888777, storage=True,
+                     op=[["att", 95], ["speed", 4]]),
+                dict(code="e1j6w", id=999222, g=4, f="set_future", p=888778, storage=False,
+                     op=[["att", 95], ["future_stat", 0.1]]),
+                dict(code="eah33w", id=999333, g=5, f="set_immune", p=888777, storage=False,
+                     op=[["att", 103], ["speed", 4]]),
+            ],
+        )
+        post = Mock()
+        with tempfile.TemporaryDirectory() as d, patch.multiple(
+                ge, admin=lambda: True, credentials=Mock(), players=lambda: [123],
+                gear_dir=lambda: Path(d)/"gears", export_data=Mock(return_value=result)), patch.object(
+                ge.gear_pktmon, "capture", return_value=Mock(timed_out=False, excluded_unverified=False)):
+            ge.collect(None, (None, False, None), threading.Event(), threading.Event(), post)
+            main_path, = (Path(d)/"gears").glob("*.json")
+            main_doc = json.loads(main_path.read_bytes())
+            self.assertEqual(set(main_doc), {"items", "heroes"})
+            self.assertEqual(len(main_doc["items"]), 2)
+            self.assertEqual(len(main_doc["heroes"]), 3)
+            by_hero_id = {h["id"]: h for h in main_doc["heroes"]}
+            self.assertEqual(by_hero_id[888777]["name"], "c9999_new")
+            self.assertNotIn(777666, by_hero_id)
+            root = ge.tk.Tk()
+            root.withdraw()
+            self.addCleanup(root.destroy)
+            panel = ge.GearList(root)
+            panel.show(main_doc, True)
+            owners = [panel.table.set(row, "owner") for row in panel.table.get_children()]
+            self.assertIn("c9999_new (ID 888777)", owners)
+            diag_path = Path(d)/"gears"/"diagnostics"/f"{main_path.stem}-skipped.json"
+            self.assertTrue(diag_path.is_file())
+            diag_text = diag_path.read_text(encoding="utf-8")
+            for secret_id in ("999111", "999222", "999333", "888777", "888778", "777666", "100001"):
+                self.assertNotIn(secret_id, diag_text)
+            diag = json.loads(diag_text)
+            self.assertEqual(diag["skipped_items_total"], 2)
+            self.assertEqual(diag["skipped_heroes_total"], 1)
+            self.assertEqual(diag["hero_codes"], {"s0001": 1})
+            self.assertEqual(diag["by_reason"], {"unknown_code": 1, "unknown_set": 1, "unknown_stat": 1})
+            by_code = {e["code"]: e for e in diag["items"]}
+            self.assertEqual(by_code["efuture_99x"]["storage_count"], 1)
+            self.assertEqual(by_code["efuture_99x"]["inventory_count"], 0)
+            self.assertEqual(by_code["e1j6w"]["inventory_count"], 1)
+            self.assertEqual(by_code["e1j6w"]["unknown_stats"], ["future_stat"])
+
+    def test_resolve_gear_catalog_and_family_rules(self):
+        from src.gear_format import resolve_gear
+        expected = {
+            "eah33b": ("boot", 88), "eah33n": ("neck", 88), "eah33r": ("ring", 88),
+            "eah33w": ("weapon", 88), "eah34a": ("armor", 88), "eah34h": ("helm", 88),
+            "ecb6w_chaos_u": ("weapon", 90), "ecd6a_chaos": ("armor", 85),
+            "ecd6b_chaos_u": ("boot", 90), "ecd6n_chaos": ("neck", 85),
+            "ecd6r_chaos": ("ring", 85), "ecep_a": ("armor", 88),
+            "econf_1r_s": ("ring", 88), "econl_1n_s": ("neck", 88),
+            "ecp6n_craft_chaos_u": ("neck", 90), "ecq6h_chaos": ("helm", 85),
+            "ecq6w_chaos": ("weapon", 85), "ecs27h": ("helm", 88),
+            "ecs28h": ("helm", 88), "ecw6a_chaos_u": ("armor", 90),
+            "ecw6n_chaos_u": ("neck", 90), "ees2w": ("weapon", 88),
+            "ees3a": ("armor", 88), "ela18b": ("boot", 88),
+            "ela18h": ("helm", 88), "ela18w": ("weapon", 88),
+            "emp16_w": ("weapon", 88), "ewc26r": ("ring", 88),
+            # Future codes matched by verified family patterns
+            "eah35w": ("weapon", 88), "ecw6h_craft_chaos_u": ("helm", 90),
+            "ela19b": ("boot", 88), "ecs1n": ("neck", 78),
+        }
+        for code, meta in expected.items():
+            self.assertEqual(resolve_gear(code), meta, code)
+        self.assertIsNone(resolve_gear("ecs99w"))
+        self.assertIsNone(resolve_gear("efuture_99x"))
+
+    def test_warning_only_after_successful_mixed_export(self):
+        root = ge.tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        tab = ge.GearTab(Mock(notebook=ge.ttk.Notebook(root), sessions=[]))
+        result = dict(storageIncluded=False, units=[[dict(code="c1144", id=12, g=5, z=3)]],
+                      data=[dict(code="e1j6w", id=7, g=5, f="set_speed", p=12,
+                                 op=[["att", 95], ["att_rate", .08]])])
+        for foreign_flow, rejected, warn in ((True, False, True), (False, True, True),
+                                              (False, False, False)):
+            response = ge.gear_pktmon.Responses()
+            response.excluded_unverified = foreign_flow
+            response.timed_out = foreign_flow
+            good = b"g" * 72000
+            blocks = [good, b"x" * 20000]  # storage not requested
+            if rejected:
+                blocks.extend([b"x" * 72000] * 2)
+            response.blocks = lambda: iter(blocks)
+            with tempfile.TemporaryDirectory() as d, patch.multiple(
+                    ge, admin=lambda: True, credentials=Mock(), players=lambda: [123],
+                    gear_dir=lambda: Path(d), likely_game_response=lambda block: block == good,
+                    tunnel=Mock(return_value=nullcontext(1)),
+                    request_export=Mock(return_value=result)), patch.object(
+                    ge.gear_pktmon, "capture", return_value=response), patch.object(
+                    ge.messagebox, "showwarning") as warning:
+                ge.collect(None, (None, False, False), tab.stop, tab.cancelled,
+                           lambda key, value: tab.messages.put((key, value)))
+                warning.assert_not_called()
+                saved, = Path(d).glob("*.json")
+                self.assertEqual(set(json.loads(saved.read_bytes())), {"items", "heroes"})
+                tab.poll()
+                self.assertIn(saved.name, tab.status.get())
+                self.assertEqual(warning.call_count, int(warn))
+                if foreign_flow:
+                    self.assertIn("5", warning.call_args.args[1])
+                    self.assertIn("BlueStacks" if ge.i18n.get_language() == "en" else "블루스택",
+                                  warning.call_args.args[1])
 
     def test_tab_timeout_popup_and_reset(self):
         root = ge.tk.Tk()
@@ -140,17 +306,38 @@ class ExportTests(unittest.TestCase):
         self.addCleanup(root.destroy)
         app = Mock(notebook=ge.ttk.Notebook(root), sessions=[])
         tab = ge.GearTab(app)
-        self.assertTrue(tab.primary.instate(["disabled"]))
-        tab.consent.set(True)
-        tab.update_start()
+        self.assertFalse(any(isinstance(w, ge.ttk.Checkbutton) for w in tab.panel.winfo_children()))
+        self.assertIsNone(tab.thread)
         self.assertTrue(tab.primary.instate(["!disabled"]))
         for key in ("timeout", "processing", "done"):
             tab.messages.put((key, None))
         with patch.object(ge.messagebox, "showwarning") as warning:
             tab.poll()
             warning.assert_called_once()
-        self.assertFalse(tab.consent.get())
+        self.assertTrue(tab.primary.instate(["!disabled"]))
         self.assertIsNone(app.gear_active)
+
+    def test_unconfirmed_cleanup_prevents_upload(self):
+        post = Mock()
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), players=lambda: [123]), \
+                patch.object(ge.gear_pktmon, "capture", side_effect=RuntimeError("check session state")), \
+                patch.object(ge, "export_data") as upload:
+            ge.collect(None, (None, False, False), threading.Event(), threading.Event(), post)
+            upload.assert_not_called()
+            self.assertEqual(post.call_args_list, [call("cleanup", None), call("done", None)])
+
+    def test_cleanup_warning_survives_cancel(self):
+        root = ge.tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        tab = ge.GearTab(Mock(notebook=ge.ttk.Notebook(root), sessions=[]))
+        tab.cancelled.set()
+        tab.messages.put(("cleanup", None))
+        tab.messages.put(("done", None))
+        with patch.object(ge.messagebox, "showerror") as error:
+            tab.poll()
+            error.assert_called_once()
+            self.assertEqual(tab.status.get(), ge.tr(*ge.ERRORS["cleanup"]))
 
     def test_no_packet_error_skips_server(self):
         post = Mock()
@@ -184,7 +371,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(table.set(rows[1], "owner"), "Abigail (ID 12)")
         self.assertEqual(table.set(rows[2], "owner"), ge.tr("미착용", "Unequipped"))
         self.assertEqual(table.set(rows[3], "id"), "4")
-        self.assertEqual(table.set(rows[3], "owner"), ge.tr("꺼낸 후 착용", "Withdraw first"))
+        self.assertEqual(table.set(rows[3], "owner"), ge.tr("장비 보관함", "Equipment storage"))
         self.assertIn("(1)", panel.summary.cget("text"))
         export["items"].pop()
         del export["items"][0]["storage"]  # Older exports omitted the inventory flag.
