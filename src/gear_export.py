@@ -717,19 +717,11 @@ class GearTab:
                 self.status.set(tr("해석 서버에서 처리 중입니다.", "Decoding on server."))
             elif key == "result":
                 self.progress.configure(value=100)
-                export, included, missing_items, missing_heroes, filename, excluded = value
+                export, included, missing_items, missing_heroes, filename, _excluded = value
                 self.gear_list.show(export, included)
                 self.status.set(tr("장비 {}개 · 영웅 {}명 저장   (미확인 장비 {}개 · 영웅 {}명 제외)\ngears/{}",
                                    "Saved {} items and {} heroes. Skipped {} unknown items and {} heroes.\ngears/{}").format(
                     len(export["items"]), len(export["heroes"]), missing_items, missing_heroes, filename))
-                if excluded:
-                    self.completion_warnings.append(tr(
-                        "장비 추출을 완료하고 결과를 저장했습니다.\n\n"
-                        "에픽세븐 응답인지 확인할 수 없는 데이터는 전송 대상에서 제외했습니다. "
-                        "장비가 누락됐다면 블루스택/STOVE PC 클라이언트에서 다른 앱을 닫고 다시 추출해 주세요.",
-                        "Gear export complete. The results were saved.\n\n"
-                        "Unverified responses were excluded from the upload. If any gear is missing, "
-                        "close other apps in BlueStacks/STOVE PC client and try again."))
             else:
                 text = tr(*ERRORS.get(key, ERRORS["failure"]))
                 if key == "limit" and value:

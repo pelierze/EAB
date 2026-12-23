@@ -310,11 +310,11 @@ class ExportTests(unittest.TestCase):
         result = dict(storageIncluded=False, units=[[dict(code="c1144", id=12, g=5, z=3)]],
                       data=[dict(code="e1j6w", id=7, g=5, f="set_speed", p=12,
                                  op=[["att", 95], ["att_rate", .08]])])
-        for foreign_flow, rejected, warn in ((True, False, True), (False, True, True),
-                                              (False, False, False)):
+        for foreign_flow, rejected, timed_out in ((True, False, False), (False, True, False),
+                                                  (True, False, True), (False, False, False)):
             response = ge.gear_pktmon.Responses()
             response.excluded_unverified = foreign_flow
-            response.timed_out = foreign_flow
+            response.timed_out = timed_out
             good = b"g" * 72000
             blocks = [good, b"x" * 20000]  # storage not requested
             if rejected:
@@ -334,11 +334,11 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(set(json.loads(saved.read_bytes())), {"items", "heroes"})
                 tab.poll()
                 self.assertIn(saved.name, tab.status.get())
-                self.assertEqual(warning.call_count, int(warn))
-                if foreign_flow:
+                if timed_out:
+                    self.assertEqual(warning.call_count, 1)
                     self.assertIn("5", warning.call_args.args[1])
-                    self.assertIn("BlueStacks" if ge.i18n.get_language() == "en" else "블루스택",
-                                  warning.call_args.args[1])
+                else:
+                    warning.assert_not_called()
 
     def test_tab_timeout_popup_and_reset(self):
         root = ge.tk.Tk()

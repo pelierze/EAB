@@ -271,3 +271,24 @@ class Probe(unittest.TestCase):
             capture(None, io.StringIO(), stop=stop)
         pp.assert_not_called()
         df.assert_called_once()
+
+    def test_time_wait_and_idle_pid_ignored_in_foreign_and_dynamic_flows(self):
+        from tools.gear_pktmon import dynamic_flows, foreign_flows
+
+        def row(state, pid, src=3333, dst=50000, local_ip=b'\x0a\x00\x00\x01', remote_ip=b'\x01\x02\x03\x04'):
+            raw = struct.pack('<I', state) + local_ip + struct.pack('!H', dst) + b'\x00\x00'
+            raw += remote_ip + struct.pack('!H', src) + b'\x00\x00' + struct.pack('<I', pid)
+            return raw
+
+        tw_row = row(11, 0, 3333, 50000)
+        est_row = row(5, 100, 3333, 50001)
+        f_game = (b'\x01\x02\x03\x04\x0a\x00\x00\x01', 3333, 50001)
+        with patch('tools.gear_pktmon.tcp_rows', return_value=[tw_row]):
+            self.assertEqual(foreign_flows(42), set())
+        with patch('tools.gear_pktmon.tcp_rows', return_value=[tw_row, est_row]), \
+             patch('tools.gear_pktmon.process_exe_name', return_value='epicseven.exe'):
+            self.assertEqual(foreign_flows(100), set())
+            current, foreign, locked = dynamic_flows(100, {100: 'epicseven.exe'})
+        self.assertEqual(current, {f_game})
+        self.assertEqual(foreign, set())
+        self.assertEqual(locked, 100)

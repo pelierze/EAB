@@ -142,9 +142,10 @@ def foreign_flows(pid):
     """Snapshot IPv4 TCP connections on game ports owned by other PIDs."""
     result = set()
     for table in tcp_rows():
+        state = struct.unpack_from('<I', table, 0)[0]
         owner = struct.unpack_from('<I', table, 20)[0]
         src = struct.unpack_from('!H', table, 16)[0]
-        if owner != pid and src in PORTS:
+        if owner and state != 11 and owner != pid and src in PORTS:
             dst = struct.unpack_from('!H', table, 8)[0]
             result.add((table[12:16]+table[4:8], src, dst))
     return result
@@ -254,9 +255,10 @@ def dynamic_flows(locked_pid=None, exe_cache=None, allow_lock=True):
     cache = {} if exe_cache is None else exe_cache
     by_owner = {}
     for table in tcp_rows():
+        state = struct.unpack_from('<I', table, 0)[0]
         owner = struct.unpack_from('<I', table, 20)[0]
         src = struct.unpack_from('!H', table, 16)[0]
-        if src in PORTS:
+        if owner and state != 11 and src in PORTS:
             dst = struct.unpack_from('!H', table, 8)[0]
             by_owner.setdefault(owner, set()).add((table[12:16] + table[4:8], src, dst))
     game_owners = []
