@@ -1,9 +1,9 @@
 param(
-    [string]$Version = "v1.8.11",
+    [string]$Version = "v1.9.0-beta.1",
     [string]$PythonExecutable = "python",
     [string]$ReleaseDirectory = "release",
     [switch]$SkipDependencyInstall,
-    [switch]$GearTrial
+    [switch]$DisableGearTab
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,9 +14,11 @@ $DisplayName = "Epic7 Assist Bot"
 $ReleaseRoot = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $ReleaseDirectory))
 $BuildRoot = Join-Path $ProjectRoot "build/release-work"
 $DistRoot = Join-Path $BuildRoot "dist"
-if ($env:EAB_APPROVAL_PUBLIC_HEX -notmatch '^[0-9a-fA-F]{64}$' -or
-    -not (Test-Path -LiteralPath (Join-Path $ProjectRoot "gear_private/check_release.py"))) {
-    throw "An approved public pin and the private release checker are required."
+if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot "gear_private/check_release.py"))) {
+    throw "The private release checker is required."
+}
+if ($env:EAB_APPROVAL_PUBLIC_HEX -and $env:EAB_APPROVAL_PUBLIC_HEX -notmatch '^[0-9a-fA-F]{64}$') {
+    throw "Invalid EAB_APPROVAL_PUBLIC_HEX format."
 }
 $NormalizedVersion = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
 $NumericVersion = if ($NormalizedVersion.StartsWith("v")) { $NormalizedVersion.Substring(1) } else { $NormalizedVersion }
@@ -104,9 +106,9 @@ New-Item -ItemType Directory -Path $ReleaseRoot -Force | Out-Null
 
 Write-Host "Building Windows app with PyInstaller..."
 $PreviousVersionFile = $env:EAB_VERSION_FILE
-$PreviousGearTrial = $env:EAB_GEAR_TRIAL
+$PreviousDisableGearTab = $env:EAB_DISABLE_GEAR_TAB
 try {
-    $env:EAB_GEAR_TRIAL = if ($GearTrial) { "1" } else { "0" }
+    $env:EAB_DISABLE_GEAR_TAB = if ($DisableGearTab) { "1" } else { "0" }
     $env:EAB_VERSION_FILE = $VersionFile
     & $PythonExecutable -m PyInstaller `
     --noconfirm `
@@ -116,7 +118,7 @@ try {
     EAB.spec
 } finally {
     $env:EAB_VERSION_FILE = $PreviousVersionFile
-    $env:EAB_GEAR_TRIAL = $PreviousGearTrial
+    $env:EAB_DISABLE_GEAR_TAB = $PreviousDisableGearTab
 }
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed."
@@ -149,7 +151,7 @@ if ($LASTEXITCODE -ne 0) { throw "CA bundle validation failed." }
 
 Write-Host "Validating and creating EAB release package..."
 $GearOptions = @()
-if ($GearTrial) { $GearOptions += "--gear-trial" }
+if ($DisableGearTab) { $GearOptions += "--disable-gear-tab" }
 & $PythonExecutable -m gear_private.check_release $BuiltDir (Join-Path $BuildRoot "EAB/COLLECT-00.toc") --output $ReleaseRoot --version $NormalizedVersion @GearOptions
 if ($LASTEXITCODE -ne 0) {
     throw "Release package generation failed."

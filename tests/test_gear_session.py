@@ -173,3 +173,35 @@ class SessionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, gs.BUSY):
                 gs.guard(Mock(), False)
             self.assertEqual(cmd.call_args_list, [call("status"), call("filter", "list")])
+
+    def test_non_ko_en_locales_supported(self):
+        # Japanese, Simplified Chinese, Traditional Chinese, German, French
+        idle_samples = [
+            "パケット モニターは実行されていません。",
+            "数据包监视器未运行。",
+            "封包監視器未執行。",
+            "Paketmonitor wird nicht ausgeführt.",
+            "Le Moniteur de paquets n’est pas en cours d’exécution.",
+        ]
+        empty_filter_samples = [
+            "パケット フィルター: なし",
+            "数据包筛选器: 无",
+            "封包篩選器: 無",
+            "Paketfilter: Keine",
+            "Filtres de paquets : Aucun",
+        ]
+        realtime_samples = [
+            "ログ モード: リアルタイム ログ ファイル: 最大ファイル サイズ: 512 MB",
+            "日志记录模式: 实时 日志文件: 最大文件大小: 512 MB",
+            "記録模式: 即時 記錄檔: 最大檔案大小: 512 MB",
+            "Protokollierungsmodus: Echtzeit Protokolldatei: Maximale Dateigröße: 512 MB",
+        ]
+        with patch.object(gs, "etw_session_state", return_value=("absent", 0)):
+            for idle_text, flt_text in zip(idle_samples, empty_filter_samples):
+                self.assertTrue(gs.available(result(idle_text), result(flt_text)), idle_text)
+        with patch.object(gs, "etw_session_state", return_value=("active", 0x100)):
+            self.assertFalse(gs.idle(result(idle_samples[0])))
+        for rt_text in realtime_samples:
+            self.assertTrue(gs.realtime_only(rt_text), rt_text)
+        self.assertFalse(gs.realtime_only("Logging mode: Memory Log file: PktMon.etl"))
+        self.assertFalse(gs.no_filters(result("1 foreign TCP 443")))

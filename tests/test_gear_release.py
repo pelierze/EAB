@@ -18,8 +18,8 @@ class ReleaseBoundary(unittest.TestCase):
             pyz = archive.open_embedded_archive.return_value
             pyz.toc = dict.fromkeys(("gear_approval_pin", "src.gui", "src.gear_enrollment",
                                      "src.gear_access", "src.gear_signing", "src.gear_export",
-                                     "src.gear_format", "src.gear_catalog", "tools.gear_pktmon",
-                                     "tools.gear_session"))
+                                     "src.gear_format", "src.gear_catalog", "src.gear_catalog_sync",
+                                     "tools.gear_pktmon", "tools.gear_session"))
             def extract(module, raw=False):
                 return b"" if raw else compile(sources[module], module, "exec")
 

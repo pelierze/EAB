@@ -53,12 +53,61 @@ def text_of(result):
     return ""
 
 
+def etw_session_state(name="PktMon"):
+    """Query ETW session state language-independently via ControlTraceW."""
+    if os.name != "nt":
+        return "unknown", 0
+    try:
+        props_size = 120 + 2048
+        buf = c.create_string_buffer(props_size)
+        import struct
+        struct.pack_into("<I", buf, 0, props_size)      # Wnode.BufferSize
+        struct.pack_into("<I", buf, 44, 0x00020000)     # WNODE_FLAG_TRACED_GUID
+        struct.pack_into("<I", buf, 112, 120 + 1024)    # LogFileNameOffset
+        struct.pack_into("<I", buf, 116, 120)           # LoggerNameOffset
+        api = c.WinDLL("advapi32", use_last_error=True)
+        api.ControlTraceW.argtypes = (c.c_uint64, c.c_wchar_p, c.c_void_p, c.c_uint32)
+        api.ControlTraceW.restype = c.c_uint32
+        rc = api.ControlTraceW(0, name, buf, 0)  # EVENT_TRACE_CONTROL_QUERY = 0
+        if rc == 4201:  # ERROR_WMI_INSTANCE_NOT_FOUND
+            return "absent", 0
+        if rc == 0:
+            mode = struct.unpack_from("<I", buf, 64)[0]
+            return "active", mode
+        return "unknown", 0
+    except Exception:
+        return "unknown", 0
+
+
 def idle(status):
-    return text_of(status) in ("패킷 모니터가 실행되고 있지 않습니다.", "Packet Monitor is not running.")
+    text = text_of(status)
+    if not text:
+        return False
+    if text in ("패킷 모니터가 실행되고 있지 않습니다.", "Packet Monitor is not running."):
+        return True
+    ends_sentence = text.endswith((".", "。"))
+    has_cjk = any(ord(ch) > 0x2E80 for ch in text)
+    enough_structure = (has_cjk and len(text) >= 6) or (len(text.split()) >= 3)
+    if (ends_sentence and enough_structure
+            and ":" not in text and "：" not in text
+            and not any(ch.isascii() and ch.isdigit() for ch in text)
+            and ".etl" not in text.lower()
+            and etw_session_state()[0] != "active"):
+        return True
+    return False
+
+
+def no_filters(filters):
+    text = text_of(filters)
+    if not text:
+        return False
+    if text in ("패킷 필터: 없음", "Packet Filters: None"):
+        return True
+    return not any(byte in b"0123456789" for byte in filters.stdout)
 
 
 def available(status, filters):
-    return idle(status) and text_of(filters) in ("패킷 필터: 없음", "Packet Filters: None")
+    return idle(status) and no_filters(filters)
 
 
 def own_filters(result, names):
@@ -78,8 +127,16 @@ def own_filters(result, names):
 
 
 def realtime_only(status):
-    return ("로깅 모드: 실시간 로그 파일: 최대 파일 크기:" in status or
-            "logging mode: real-time log file: maximum file size:" in status.lower())
+    if not status:
+        return False
+    low = status.lower()
+    if ("로깅 모드: 실시간 로그 파일: 최대 파일 크기:" in status
+            or "logging mode: real-time log file: maximum file size:" in low):
+        return True
+    if ".etl" in low:
+        return False
+    colons = status.count(":") + status.count("：")
+    return colons >= 2
 
 
 def trace(action, name):

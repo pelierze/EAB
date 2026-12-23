@@ -9,25 +9,37 @@ from http_message_signatures import HTTPMessageSigner, algorithms
 
 
 def sign(path, body, key, public_der, *, created=None, nonce=None):
-    if path not in ("/v1/gear", "/v1/renew"):
+    if path != "/v1/gear":
         raise ValueError("unexpected endpoint")
     signer = HTTPMessageSigner(signature_algorithm=algorithms.ECDSA_P256_SHA256)
-    message = SimpleNamespace(method="POST", url="https://localhost"+path, headers={})
+    message = SimpleNamespace(method="POST", url="https://localhost" + path, headers={})
     created = created or datetime.now(timezone.utc)
-    prepared = signer.prepare(message, key_id=hashlib.sha256(public_der).hexdigest(),
-                              label="eab", tag="eab-v1", nonce=nonce or secrets.token_hex(16),
-                              created=created, expires=created+timedelta(seconds=60),
-                              covered_component_ids=("@method", "@path"), body=bytes(body))
+    prepared = signer.prepare(
+        message,
+        key_id=hashlib.sha256(public_der).hexdigest(),
+        label="eab",
+        tag="eab-v1",
+        nonce=nonce or secrets.token_hex(16),
+        created=created,
+        expires=created + timedelta(seconds=60),
+        covered_component_ids=("@method", "@path"),
+        body=bytes(body),
+    )
     r, s = decode_dss_signature(key.sign(prepared.signature_base))
-    signer.apply(message, prepared, r.to_bytes(32, "big")+s.to_bytes(32, "big"))
+    signer.apply(message, prepared, r.to_bytes(32, "big") + s.to_bytes(32, "big"))
     return message.headers
 
 
-def headers(context, path, body):
+def headers(creds, path, body):
     from .gear_enrollment import SigningKey, public
+
     try:
-        with SigningKey(context.signing_key) as key:
+        with SigningKey(creds.signing_key) as key:
             result = sign(path, body, key, public(key.public_key()))
     except Exception:
         raise ValueError("request signing unavailable") from None
-    return {"Content-Type": "application/octet-stream", **result}
+    out = {"Content-Type": "application/octet-stream", **result}
+    device_id = getattr(creds, "device_id", None)
+    if device_id:
+        out["X-EAB-Device"] = device_id
+    return out

@@ -20,9 +20,9 @@ from tkinter import filedialog, messagebox, ttk
 
 from tools import gear_pktmon
 from . import i18n
-from .gear_access import prepare, tunnel
-from .gear_signing import headers as signed_headers
-from .gear_format import optimizer_export, summarize_skipped
+from .gear_access import RegistrationError, ensure_registered, post_gear
+from .gear_catalog_sync import refresh_catalog
+from .gear_format import active_set_labels_ko, hero_display_name, optimizer_export, summarize_skipped
 
 
 def tr(ko, en):
@@ -70,12 +70,16 @@ def gear_dir():
     return root / "gears"
 
 
-def credentials():
+def credentials(cancelled=None, on_status=None):
     try:
-        context = prepare()
-        if not getattr(context, "signing_key", None):
-            raise ValueError("signed installation required")
-        return context
+        creds = ensure_registered(cancelled=cancelled, on_status=on_status)
+        if not getattr(creds, "signing_key", None) or not getattr(creds, "device_id", None):
+            raise RegistrationError("setup")
+        return creds
+    except RegistrationError as exc:
+        raise Incomplete(exc.code) from None
+    except InterruptedError:
+        raise
     except (OSError, KeyError, ValueError):
         raise Incomplete("setup") from None
 
@@ -96,7 +100,7 @@ def likely_game_response(block):
     return all(low < matches(distance) < high for distance in (256, 512))
 
 
-def export_data(responses, include_storage, ctx, cancelled):
+def export_data(responses, include_storage, creds, cancelled):
     body = bytearray(b"EAB1")
     # 0 inventory only, 1 required storage, 2 detect storage on the server.
     body.append(2 if include_storage is None else int(include_storage))
@@ -122,45 +126,40 @@ def export_data(responses, include_storage, ctx, cancelled):
     if cancelled.is_set():
         return
     try:
-        with tunnel(cancelled, ctx) as tls:
-            return request_export(tls, ctx, body, include_storage, cancelled)
-    except (OSError, subprocess.SubprocessError):
+        status, headers, raw = post_gear(creds, body, cancelled)
+    except InterruptedError:
+        return
+    except ValueError:
+        raise Incomplete("setup") from None
+    except (OSError, http.client.HTTPException, subprocess.SubprocessError):
         raise Incomplete("server") from None
+    return parse_export_response(status, headers, raw, include_storage)
 
 
-def request_export(tls, ctx, body, include_storage, cancelled):
-    conn = http.client.HTTPSConnection("127.0.0.1", context=ctx, timeout=25)
+def parse_export_response(status, headers, raw, include_storage):
     try:
-        conn.sock = tls
-        if cancelled.is_set():
-            return
-        try:
-            headers = signed_headers(ctx, "/v1/gear", body)
-        except ValueError:
-            raise Incomplete("setup") from None
-        conn.request("POST", "/v1/gear", body, headers)
-        res = conn.getresponse()
-        if res.status in (401, 409):
+        if status in (401, 409):
             raise Incomplete("signature")
-        if res.status == 403:
+        if status == 403:
             raise Incomplete("setup")
-        if res.status in (429, 503):
+        if status in (429, 503):
             error = Incomplete("limit")
-            delay = res.getheader("Retry-After")
+            delay = headers.get("retry-after")
             if isinstance(delay, str) and delay.isascii() and 0 < len(delay) <= 5 and delay.isdigit():
                 error.retry_after = max(1, int(delay))
             raise error
-        if res.status not in (200, 422) or res.getheader("Content-Type") != "application/json":
+        ctype = (headers.get("content-type") or "").split(";", 1)[0].strip()
+        if status not in (200, 422) or ctype != "application/json":
             raise Incomplete("server")
-        if res.length is None or not 0 < res.length <= 8388608:
+        if not raw or len(raw) > 8388608:
             raise Incomplete("server")
-        doc = json.loads(res.read())
-        if res.status == 422 and doc.get("error") in ("mixed", "storage", "login"):
+        doc = json.loads(raw)
+        if status == 422 and doc.get("error") in ("mixed", "storage", "login"):
             reason = doc.get("reason")
             if isinstance(reason, str) and reason in VALIDATION_ERRORS:
                 raise Incomplete(reason)
             raise Incomplete(doc["error"])
-        if (res.status != 200 or doc.get("status") != "SUCCESS"
+        if (status != 200 or doc.get("status") != "SUCCESS"
                 or type(doc["storageIncluded"]) is not bool
                 or (include_storage is not None and doc["storageIncluded"] is not include_storage)
                 or not doc["units"][0]
@@ -168,10 +167,10 @@ def request_export(tls, ctx, body, include_storage, cancelled):
                 or any(bool(x.get("storage")) for x in doc["data"]) != doc["storageIncluded"]):
             raise Incomplete("server")
         return {k: doc[k] for k in ("status", "units", "data", "exclusive", "storageIncluded")}
-    except (OSError, http.client.HTTPException, ValueError, AttributeError, KeyError, IndexError, TypeError):
+    except Incomplete:
+        raise
+    except (OSError, ValueError, AttributeError, KeyError, IndexError, TypeError):
         raise Incomplete("server") from None
-    finally:
-        conn.close()
 
 
 def save_export(path, doc):
@@ -193,7 +192,10 @@ def collect(controller, options, stop, cancelled, post):
         if not admin():
             post("admin", None)
             return
-        ctx = credentials()
+        ctx = credentials(cancelled=cancelled, on_status=lambda state: post(state, None))
+        if cancelled.is_set():
+            return
+        refresh_catalog()
         running = players()
         pid = local_player(serial)
         if pid not in running:
@@ -291,8 +293,12 @@ ERRORS = {
     "format": ("변환 가능한 장비가 없습니다.", "No compatible equipment found."),
     "signature": ("서명 또는 중복 요청 오류입니다. Windows 시각을 동기화하고 새로 수집하세요.",
                   "Signature or duplicate request error. Sync the Windows clock and start a new capture."),
-    "setup": ("인증서 만료·차단 또는 키 유실 시 관리자에게 기존 설치 폐기와 새 초대를 요청하세요.", "If expired, blocked or missing keys, ask the administrator to revoke this PC and send a new invitation."),
-    "server": ("장비 서버에 연결할 수 없습니다. 네트워크와 설치 인증서 상태를 확인하세요.", "Check your network and installation certificates."),
+    "setup": ("기기 인증이 거부됐습니다. '기기 초기화'로 재등록하거나 반복 시 GitHub Issues로 문의해 주세요.",
+              "Device authentication was rejected. Reset the device to re-register, or report on GitHub Issues if it persists."),
+    "register_limit": ("일시적으로 신규 기기 등록 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.",
+                       "Temporary daily registration limit reached. Please try again later."),
+    "server": ("해석 서버(gear.dpadpa.com)에 연결할 수 없습니다. 인터넷 연결과 방화벽 설정을 확인하세요.",
+               "Could not connect to the decode server (gear.dpadpa.com). Check your internet and firewall settings."),
     "limit": ("요청 크기 또는 사용량 제한입니다. 잠시 후 다시 시도하세요.", "Size or rate limit reached. Try later."),
     "admin": ("관리자 권한이 필요합니다.", "Administrator privileges required."),
     "player": ("블루스택 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요.", "Run one BlueStacks instance or check its local ADB connection."),
@@ -331,8 +337,11 @@ class GearList:
         self.result = export, included
         heroes = export["heroes"]
         counts = Counter(h["code"] for h in heroes)
-        owners = {str(h["id"]): (f"{h['name']} (ID {h['id']})" if counts[h["code"]] > 1 else h["name"])
-                  for h in heroes}
+        lang = i18n.get_language()
+        owners = {}
+        for h in heroes:
+            display = hero_display_name(h["code"], h["name"], lang=lang)
+            owners[str(h["id"])] = f"{display} (ID {h['id']})" if counts[h["code"]] > 1 else display
         headings = (tr("장비 ID", "Item ID"), tr("부위", "Slot"), tr("세트", "Set"),
                     tr("레벨", "Level"), tr("강화", "Enhance"), tr("주옵션 (+15)", "Main (+15)"),
                     tr("착용 상태", "Equipped by"), tr("창고", "Storage"))
@@ -349,6 +358,7 @@ class GearList:
                 "Injury": "상처", "Speed": "속도", "Lifesteal": "흡혈", "Protection": "수호",
                 "Torrent": "격류", "Defense": "방어", "Reversal": "역습", "Riposte": "응수",
                 "Pursuit": "추격", "Warfare": "개전", "Weakening": "쇠약", "Fervor": "광폭"}
+        sets.update(active_set_labels_ko())
         warehouse = 0
         for item in export["items"]:
             stored = item.get("storage", False)
@@ -397,6 +407,8 @@ class GearTab:
             self.labels.append((widget, ko, en))
 
         label("장비 추출", "Gear export", font=("Segoe UI", 16, "bold"))
+        label("안내 : 장비 추출 시 에픽세븐 장비 데이터를 서버에서 해석합니다. 결과는 서버 내에 저장되지 않고 로컬 PC의 gears 폴더에만 저장됩니다.",
+              "Notice: Epic Seven gear data is decoded on the server during export. Results are not stored on the server and are saved only to your local PC's gears folder.")
         label("관리자 권한으로 EAB를 실행하고 블루스택에서 전투를 마쳐 주세요. 직접 재실행할 때는 블루스택을 하나만 열어 두세요.",
               "Run EAB as administrator and finish battles in BlueStacks. Keep one instance open for manual restart.")
         label("게임 재실행 후 타이틀 화면을 눌러 로비에 진입하세요. 수집 종료 전에 장비 창고를 열고 로딩을 기다리면 창고 장비도 자동으로 포함됩니다.",
@@ -416,34 +428,35 @@ class GearTab:
         folder = ttk.Button(bar, command=self.open_folder)
         folder.pack(side="right")
         self.labels.extend([(self.cancel, "취소", "Cancel"), (folder, "저장 폴더 열기", "Open gears folder")])
-        register = ttk.Button(bar, command=self.registration)
+        register = ttk.Button(bar, command=self.reset_device)
         register.pack(side="right", padx=6)
-        self.labels.append((register, "설치 등록", "Register PC"))
+        self.labels.append((register, "기기 초기화", "Reset device"))
         self.gear_list = GearList(self.panel)
         self.translate()
         self.idle()
-        from .gear_access import folder
-        if (folder().parent / "enrollment-v1" / "approval.json").exists():
-            threading.Thread(target=self.check_renewal, daemon=True).start()
-            self.panel.after(200, self.renewal_notice)
 
-    def check_renewal(self):
+    def reset_device(self):
+        if self.thread:
+            return
+        from . import gear_enrollment as enrollment
+        prompt = tr(
+            "이 PC의 기기 등록 정보를 초기화하고 다음 추출 시 자동으로 다시 등록합니다. 계속할까요?",
+            "Clear this PC's device registration so the next export re-registers automatically. Continue?",
+        )
+        if not messagebox.askokcancel(self.title, prompt, parent=self.panel):
+            return
         try:
-            ctx = credentials()
-            remaining = getattr(ctx, "expires", 0) - time.time()
-            if remaining <= 30*86400:
-                self.renewal_message = tr("인증서 갱신 대기 중입니다. 만료 전 관리자의 발급 상태를 확인하세요.",
-                                          "Renewal pending. Check with the administrator before expiry.")
-        except Incomplete:
-            self.renewal_message = tr(*ERRORS["setup"])
-        finally:
-            self.renewal_finished = True
-
-    def renewal_notice(self):
-        if not getattr(self, "renewal_finished", False):
-            self.panel.after(500, self.renewal_notice)
-        elif not self.thread and getattr(self, "renewal_message", None):
-            self.status.set(self.renewal_message)
+            removed = enrollment.reset_registration()
+            msg = tr("기기 등록 정보를 초기화했습니다.", "Device registration cleared.") if removed else tr(
+                "저장된 기기 등록 정보가 없습니다.", "No saved device registration found.")
+            messagebox.showinfo(self.title, msg, parent=self.panel)
+        except Exception:
+            messagebox.showerror(
+                self.title,
+                tr("기기 초기화에 실패했습니다. EAB를 관리자 권한으로 실행하거나 잠시 후 다시 시도하세요.",
+                   "Failed to reset device registration. Check permissions and try again."),
+                parent=self.panel,
+            )
 
     def translate(self):
         if self.gear_list.result:
@@ -457,56 +470,6 @@ class GearTab:
             i18n.tr(s.name) + tr(" · ADB 자동 재실행", " · ADB restart") for s in self.app.sessions])
         self.source.current(max(0, selected))
         self.primary.configure(text=tr("수집 종료", "Finish collection") if self.thread else tr("장비 추출", "Export gear"))
-
-    def registration(self):
-        if self.thread:
-            return
-        from . import gear_enrollment as enrollment
-        from .gear_access import folder
-        root = folder().parent / "enrollment-v1"
-        if (root / "approval.json").exists():
-            try:
-                from .gear_access import tls_context
-                tls_context()
-                status = tr("등록 완료", "Registered")
-            except Exception:
-                status = tr("등록 정보 오류 또는 만료", "Registration invalid or expired")
-        elif (root / "request.dpapi").exists():
-            status = tr("승인 대기 중", "Awaiting approval")
-        else:
-            status = tr("새 설치 등록", "New registration")
-        prompt = tr("초대 또는 승인 파일을 여세요. 같은 초대로 요청을 다시 저장할 수 있습니다. "
-                    "재등록하려면 관리자에게 기존 설치 폐기를 요청하고 EAB를 닫은 뒤 "
-                    "%LOCALAPPDATA%/EAB/gear/enrollment-v1 폴더를 별도 보관하고 새 초대를 받으세요.",
-                    "Open an invitation or approval. Reopen the invitation to export a pending request. "
-                    "To register again, ask the administrator to revoke this PC, close EAB, move "
-                    "%LOCALAPPDATA%/EAB/gear/enrollment-v1 aside and obtain a new invitation.")
-        if not messagebox.askokcancel(status, prompt, parent=self.panel):
-            return
-        file = filedialog.askopenfilename(parent=self.panel, title=status, filetypes=[("JSON", "*.json")])
-        if not file:
-            return
-        try:
-            package = enrollment.read_package(Path(file))
-            if package["kind"] == "invite":
-                request = enrollment.begin(package)
-                destination = filedialog.asksaveasfilename(parent=self.panel, defaultextension=".json",
-                    initialfile="request.json", title=tr("새 요청 파일 저장", "Save new request"))
-                if not destination:
-                    return
-                enrollment.save_new(Path(destination), enrollment.encode(request))
-                result = tr("승인 대기 중입니다. 요청 파일을 보내고 별도 경로로 지문을 확인하세요.",
-                            "Awaiting approval. Send the request and confirm this fingerprint separately.")
-                result += "\n" + enrollment.verify_request(request)
-            else:
-                enrollment.install(package)
-                result = tr("이 PC가 등록됐습니다.", "This PC is registered.")
-            messagebox.showinfo(self.title, result, parent=self.panel)
-        except Exception:
-            messagebox.showerror(self.title, tr(
-                "등록 실패. 파일과 만료일, Windows 계정 및 키 보호 지원 여부를 확인하세요. 기존 파일은 덮어쓸 수 없습니다.",
-                "Registration failed. Check the file, expiry, Windows user and key protection support. "
-                "Existing files cannot be overwritten."), parent=self.panel)
 
     def open_folder(self):
         try:
@@ -601,10 +564,12 @@ class GearTab:
                 self.completion_warnings.append(tr(
                     "5분이 지나 수집을 자동 종료했습니다. 일부 장비 데이터가 누락될 수 있습니다.",
                     "Collection ended automatically after 5 minutes. Gear data may be incomplete."))
+            elif key == "registering":
+                self.status.set(tr("기기 자동 등록 중입니다...", "Registering device..."))
             elif key == "processing":
                 self.primary.configure(state="disabled")
                 self.cancel.configure(state="disabled")
-                self.status.set(tr("OCI에서 해석 중입니다.", "Decoding on OCI."))
+                self.status.set(tr("해석 서버에서 처리 중입니다.", "Decoding on server."))
             elif key == "result":
                 self.progress.configure(value=100)
                 export, included, missing_items, missing_heroes, filename, excluded = value

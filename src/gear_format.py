@@ -3,6 +3,7 @@ import math
 import re
 
 from .gear_catalog import GEAR, HEROES
+from .gear_catalog_sync import get_overlay
 
 SLOTS = dict(weapon="Weapon", helm="Helmet", armor="Armor", neck="Necklace",
              ring="Ring", boot="Boots")
@@ -24,7 +25,10 @@ GEAR_PATTERNS = (
 
 
 def resolve_gear(code):
-    """Resolve slot and level from the static catalog or verified family rules."""
+    """Resolve slot and level from the dynamic overlay, static catalog, or verified family rules."""
+    overlay = get_overlay()
+    if code in overlay["gear"]:
+        return overlay["gear"][code]
     if code in GEAR:
         return GEAR[code]
     if isinstance(code, str):
@@ -38,19 +42,49 @@ def resolve_gear(code):
 def is_guardian_unit(unit, equipped_ids):
     """True for unequipped Guardian units (s-prefix codes outside HEROES)."""
     code = unit.get("code")
-    return (isinstance(code, str) and code.startswith("s") and code not in HEROES
+    overlay = get_overlay()
+    return (isinstance(code, str) and code.startswith("s")
+            and code not in HEROES and code not in overlay["heroes"]
             and str(unit.get("id")) not in equipped_ids)
 
 
 def resolve_hero_name(unit, equipped_ids):
-    """Return catalog hero name, or code for unidentified playable/equipped units."""
+    """Return catalog English hero name, or code for unidentified playable/equipped units."""
     code = unit.get("code")
+    overlay = get_overlay()
+    if code in overlay["heroes"]:
+        return overlay["heroes"][code]["en"]
     if code in HEROES:
         return HEROES[code]
     if isinstance(code, str) and code and (
             code.startswith("c") or str(unit.get("id")) in equipped_ids):
         return code
     return None
+
+
+def hero_display_name(code, fallback_name, lang="ko"):
+    """Localized display name for GUI table only (keeps exported JSON English)."""
+    if lang == "ko":
+        entry = get_overlay()["heroes"].get(code)
+        if entry and entry.get("ko"):
+            return entry["ko"]
+    return fallback_name
+
+
+def active_sets():
+    """Return merged set_code -> Fribbels SetName mapping."""
+    merged = dict(SETS)
+    for key, meta in get_overlay()["sets"].items():
+        merged[key] = meta["en"]
+    return merged
+
+
+def active_set_labels_ko():
+    """Return merged Fribbels SetName (without 'Set') -> Korean label mapping."""
+    labels = {}
+    for meta in get_overlay()["sets"].values():
+        labels[meta["en"].removesuffix("Set")] = meta["ko"]
+    return labels
 RANKS = ("Normal", "Good", "Rare", "Heroic", "Epic")
 SETS = dict(acc="Hit", att="Attack", coop="Unity", counter="Counter", cri_dmg="Destruction",
             cri="Critical", immune="Immunity", max_hp="Health",
@@ -110,13 +144,14 @@ def optimizer_export(doc):
                                g=unit.get("g"), z=unit.get("z"),
                                stars=unit.get("g"), awaken=unit.get("z")))
 
+    sets_map = active_sets()
     items = []
     for row in doc["data"]:
         code = row["code"]
         grade = row["g"]
         ops = row["op"]
         meta = resolve_gear(code)
-        if (meta is None or row["f"] not in SETS or grade not in range(1, 6)
+        if (meta is None or row["f"] not in sets_map or grade not in range(1, 6)
                 or any(op[0] not in STATS for op in ops)):
             continue
         slot, level = meta
@@ -125,7 +160,7 @@ def optimizer_export(doc):
         maximum = number(base) * 5
         item = {k: row[k] for k in ("code", "id", "g", "f", "op", "e", "l", "p") if k in row}
         item.update(storage=bool(row.get("storage")), name="Unknown", type=slot, gear=SLOTS[slot], level=level,
-                    rank=RANKS[grade - 1], set=SETS[row["f"]],
+                    rank=RANKS[grade - 1], set=sets_map[row["f"]],
                     enhance=min(15, max(0, len(ops) - grade) * 3),
                     mainStatValue=maximum, main=dict(type=STATS[kind], value=value(kind, maximum)),
                     substats=substats(ops[1:]), ingameId=row["id"],
@@ -140,6 +175,7 @@ def summarize_skipped(doc):
     """Aggregate non-identifying metadata for items/heroes skipped by optimizer_export."""
     from collections import Counter
 
+    sets_map = active_sets()
     equipped_ids = {str(r["p"]) for r in doc["data"] if r.get("p") is not None}
     hero_counts = Counter()
     for unit in doc["units"][0]:
@@ -160,7 +196,7 @@ def summarize_skipped(doc):
         reasons = []
         if resolve_gear(code) is None:
             reasons.append("unknown_code")
-        if set_code not in SETS:
+        if set_code not in sets_map:
             reasons.append("unknown_set")
         if grade not in range(1, 6):
             reasons.append("invalid_grade")

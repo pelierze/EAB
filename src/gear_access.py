@@ -1,19 +1,30 @@
-"""Installation-only access. No user SSH configuration or administrator identity."""
+"""Public HTTPS client for EAB gear extraction.
+
+No SSH, paramiko, client certificates, or administrator credentials.
+Uses certifi root CAs, Windows DPAPI + CNG P-256 key, PoW auto-registration,
+and RFC 9421 request signing.
+"""
 import ctypes as c
-from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass
+import http.client
+import json
 import os
 from pathlib import Path
-import socket
 import ssl
-import subprocess
 import threading
-import json
-import time
-import secrets
+from urllib.parse import urlparse
 
-HOST = "oci1.dpadpa.com"
-ACCOUNT = "eabgear"
-SSH = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/OpenSSH/ssh.exe"
+import certifi
+
+DEFAULT_BASE_URL = "https://gear.dpadpa.com"
+MAX_CATALOG_BYTES = 2 * 1024 * 1024
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_CHALLENGE_BYTES = 4096
+MAX_REGISTER_BYTES = 4096
+
+
+def base_url():
+    return os.environ.get("EAB_GEAR_API_URL", DEFAULT_BASE_URL).rstrip("/")
 
 
 def folder():
@@ -40,321 +51,185 @@ def user_secret(data, *, protect=False):
         c.windll.kernel32.LocalFree(c.c_void_p(target.data))
 
 
-DAY = 86400
-_renew_lock = threading.Lock()
+@dataclass(frozen=True)
+class DeviceCredentials:
+    device_id: str
+    signing_key: str
+    public_key: str
 
 
-def renewal_due(package, now):
-    if now >= package["expires"]:
-        raise PermissionError("expired")
-    return now >= package["issued"] + 60*DAY or package["expires"] - now <= 30*DAY
+class RegistrationError(RuntimeError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
-def _write_local(path, data):
-    from . import gear_enrollment as e
-    import tempfile
-    e.check_path(path)
-    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    temp = Path(f.name)
+def _open_connection(url, timeout=20):
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if not host:
+        raise ValueError("invalid API URL")
+    if parsed.scheme == "https":
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        return http.client.HTTPSConnection(host, parsed.port or 443, context=ctx, timeout=timeout), parsed.path or ""
+    if parsed.scheme == "http" and host in ("127.0.0.1", "localhost"):
+        return http.client.HTTPConnection(host, parsed.port or 80, timeout=timeout), parsed.path or ""
+    raise ValueError("HTTPS required for gear API")
+
+
+def _request_json(method, path, body=None, headers=None, timeout=15, limit=MAX_CHALLENGE_BYTES):
+    conn, prefix = _open_connection(base_url(), timeout=timeout)
     try:
-        with f:
-            f.write(user_secret(e.encode(data), protect=True))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp, path)
+        req_headers = dict(headers or {})
+        if body is not None:
+            req_headers.setdefault("Content-Type", "application/json")
+        conn.request(method, prefix + path, body, req_headers)
+        res = conn.getresponse()
+        data = res.read(limit + 1)
+        if len(data) > limit:
+            raise OSError("response too large")
+        return res.status, dict(res.getheaders()), data
     finally:
-        temp.unlink(missing_ok=True)
+        conn.close()
 
 
-def _read_local(path):
-    if not path.exists():
-        return {}
-    return json.loads(user_secret(path.read_bytes()))
+_register_lock = threading.Lock()
 
 
-def _serial(package):
-    from cryptography import x509
-    return format(x509.load_pem_x509_certificate(package["client"].encode()).serial_number, "X")
+def ensure_registered(cancelled=None, on_status=None):
+    """Return active DeviceCredentials, auto-registering via PoW on first use."""
+    from . import gear_enrollment as enrollment
 
-
-def _context(root, state, package, cert, overlap=None):
-    from .gear_enrollment import raw
-    import io
-    import paramiko
-    if package.get("next_server"):
-        package = dict(package)
-        staged = package.pop("next_server")
-        if time.time() >= package["switch_at"]:
-            overlap = package["server"] if time.time() < package["switch_at"]+DAY else None
-            package["server"] = staged
-        else:
-            overlap = staged
-    ctx = ssl.create_default_context(cadata=package["server"])
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(cert, root / "client.key", password=raw(state["password"]))
-    key = paramiko.Ed25519Key.from_private_key(io.StringIO(raw(state["identity"]).decode()))
-    key.load_certificate(package["certificate"])
-    host = paramiko.hostkeys.HostKeyEntry.from_line(HOST + " " + package["host"])
-    if not host or not host.key:
-        raise ValueError("host key")
-    ctx.installation = key, host.key
-    ctx.signing_key = state["key"]
-    ctx.expires = package["expires"]
-    # Same-subject self-signed certificates need separate OpenSSL trust stores.
-    if overlap and overlap != package["server"]:
-        ctx.previous = _context(root, state, dict(package, server=overlap), cert)
-    return ctx
-
-
-def _active():
-    from . import gear_enrollment as e
-    root = e.store()
-    local = _read_local(root / "rotation.dpapi")
-    if not local:
-        root, state, package = e.credentials()
-        cert = root / "client.pem"
-    else:
-        state = e.pending()
-        package = local["package"]
-        e.validate_approval(package, state["request"])
-        cert = root / ("client-"+_serial(package)+".pem")
-        e.require(cert.read_bytes() == package["client"].encode())
-    overlap = local.get("previous_server") if local.get("until", 0) > time.time() else None
-    return root, state, package, _context(root, state, package, cert, overlap)
-
-
-def _exchange(ctx, data):
-    import http.client
-    from . import gear_enrollment as e
-    with tunnel(threading.Event(), ctx) as tls:
-        conn = http.client.HTTPSConnection("127.0.0.1", context=ctx, timeout=25)
-        conn.sock = tls
+    with _register_lock:
         try:
-            from .gear_signing import headers
-            body = e.encode(data)
-            conn.request("POST", "/v1/renew", body, headers(ctx, "/v1/renew", body))
-            response = conn.getresponse()
-            if response.status in (401, 403):
-                raise PermissionError("not authorized")
-            if response.status != 200:
-                raise OSError("renewal offline")
-            return json.loads(response.read(65537))
+            saved = enrollment.load_registration()
+        except Exception:
+            saved = None
+        if saved is not None:
+            return DeviceCredentials(
+                device_id=saved["device"],
+                signing_key=saved["key"],
+                public_key=saved["public_key"],
+            )
+
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError("cancelled")
+        if on_status is not None:
+            on_status("registering")
+
+        try:
+            status, _, raw_ch = _request_json("GET", "/v1/challenge", timeout=12, limit=MAX_CHALLENGE_BYTES)
+        except (OSError, http.client.HTTPException, ValueError):
+            raise RegistrationError("server") from None
+        if status == 429:
+            raise RegistrationError("limit")
+        if status != 200:
+            raise RegistrationError("server")
+        try:
+            ch = json.loads(raw_ch)
+            token = ch["token"]
+            seed = ch["seed"]
+            difficulty = ch["difficulty"]
+        except (ValueError, KeyError, TypeError):
+            raise RegistrationError("server") from None
+
+        try:
+            nonce = enrollment.solve_pow(seed, difficulty, cancelled=cancelled)
+        except InterruptedError:
+            raise
+        except Exception:
+            raise RegistrationError("setup") from None
+
+        key_name = enrollment.new_key_name()
+        key = None
+        try:
+            key = enrollment.SigningKey(key_name, create=True)
+            pub_b64 = enrollment.b64(enrollment.public(key.public_key()))
+            proof_payload = enrollment.encode({
+                "nonce": nonce,
+                "public_key": pub_b64,
+                "token": token,
+            })
+            proof_b64 = enrollment.b64(key.sign(proof_payload))
+            reg_body = enrollment.encode({
+                "token": token,
+                "nonce": nonce,
+                "public_key": pub_b64,
+                "proof": proof_b64,
+            })
+            status, _, raw_reg = _request_json(
+                "POST", "/v1/register", body=reg_body, timeout=15, limit=MAX_REGISTER_BYTES,
+            )
+            if status == 503:
+                raise RegistrationError("register_limit")
+            if status == 429:
+                raise RegistrationError("limit")
+            if status == 403:
+                raise RegistrationError("setup")
+            if status != 200:
+                raise RegistrationError("server")
+            reg = json.loads(raw_reg)
+            device_id = reg["device"]
+            enrollment.save_registration(device_id, key_name, pub_b64)
+            return DeviceCredentials(device_id=device_id, signing_key=key_name, public_key=pub_b64)
+        except RegistrationError:
+            if key is not None:
+                try:
+                    key.delete()
+                except Exception:
+                    pass
+            raise
+        except Exception:
+            if key is not None:
+                try:
+                    key.delete()
+                except Exception:
+                    pass
+            raise RegistrationError("server") from None
         finally:
-            conn.close()
+            if key is not None:
+                key.close()
 
 
-def _rotate(root, state, old, ctx, exchange):
-    from . import gear_enrollment as e
-    serial = _serial(old)
-    generation = old.get("generation", 1)
-    message = dict(action="renew", device=old["device"], serial=serial, generation=generation,
-                   original=state["request"])
-    with e.SigningKey(state["key"]) as key:
-        message["signature"] = e.b64(key.sign(e.encode(message)))
-    staged = root / "candidate.dpapi"
-    saved = _read_local(staged)
-    if saved.get("previous") == serial:
-        reply = dict(status="ready", package=saved, id=saved["ticket"])
-    else:
-        reply = exchange(ctx, message)
-        if reply["status"] == "pending":
-            return None
-    new = reply["package"]
-    e.validate_approval(new, state["request"])
-    e.require(reply["status"] == "ready" and new["device"] == old["device"]
-              and new["generation"] == generation+1 and new["previous"] == serial
-              and new["ticket"] == reply["id"] and _serial(new) != serial)
-    cert = root / ("client-"+_serial(new)+".pem")
-    if not cert.exists():
-        e.save_new(cert, new["client"].encode())
-    e.require(cert.read_bytes() == new["client"].encode())
-    candidate = _context(root, state, new, cert, old["server"])
-    # Recover after a lost probe acknowledgement even when the old serial has retired.
-    if not saved or saved.get("previous") != serial:
-        _write_local(staged, new)
-    probe = exchange(candidate, dict(action="probe", id=new["ticket"]))
-    e.require(probe == dict(status="verified", id=new["ticket"]))
-    _write_local(root / "rotation.dpapi", dict(package=new, previous_server=old["server"],
-                                              until=min(old["expires"], int(time.time())+DAY)))
-    staged.unlink(missing_ok=True)
-    return candidate
+def post_gear(creds, body, cancelled):
+    """Send a signed POST /v1/gear request and return (status, headers, raw_body)."""
+    from .gear_signing import headers as signed_headers
 
-
-def prepare(exchange=_exchange):
-    """Check before capture, and in a background task when the tab is initialized."""
-    if not os.path.lexists(folder().parent / "enrollment-v1"):
-        return tls_context()
-    with _renew_lock:
-        try:
-            root, state, package, ctx = _active()
-            now = int(time.time())
-            if not renewal_due(package, now):
-                return ctx
-            retry_path = root / "retry.dpapi"
-            retry = _read_local(retry_path)
-            if retry.get("serial") != _serial(package):
-                retry = {}
-            if retry.get("after", 0) > now:
-                return ctx
-            try:
-                candidate = _rotate(root, state, package, ctx, exchange)
-                if candidate is not None:
-                    return candidate
-            except PermissionError:
-                raise
-            except Exception:
-                # An invalid or unreachable candidate must never replace the working credential.
-                pass
-            attempts = min(10, retry.get("attempts", 0)+1)
-            wait = min(21600, 60*2**(attempts-1))
-            _write_local(retry_path, dict(serial=_serial(package), attempts=attempts,
-                                         after=now+wait+secrets.randbelow(wait//4)))
-            renewal_due(package, time.time())
-            return ctx
-        except Exception:
-            raise ValueError("registration or recovery required") from None
-
-
-def tls_context():
-    if os.path.lexists(folder().parent / "enrollment-v1"):
-        try:
-            return _active()[3]
-        except Exception:
-            raise ValueError("registration required") from None
-
-    from .gear_enrollment import check_path
-    home = folder()
-    for name in ("identity", "identity-cert.pub", "known_hosts", "client.key", "client.pem",
-                 "server-public.pem", "unlock.dpapi"):
-        check_path(home / name)
-        if not (home / name).is_file():
-            raise FileNotFoundError(name)
-    ctx = ssl.create_default_context(cafile=home / "server-public.pem")
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(home / "client.pem", home / "client.key",
-                        password=user_secret((home / "unlock.dpapi").read_bytes()))
-    return ctx
-
-
-def command():
-    home = folder()
-    return [str(SSH), "-F", "none", "-T", "-o", "BatchMode=yes",
-            "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
-            "-o", "PreferredAuthentications=publickey", "-o", "StrictHostKeyChecking=yes",
-            "-o", "GlobalKnownHostsFile=none", "-o", "UpdateHostKeys=no",
-            "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10",
-            "-o", 'UserKnownHostsFile="' + (home / "known_hosts").as_posix() + '"',
-            "-o", 'CertificateFile="' + (home / "identity-cert.pub").as_posix() + '"',
-            "-i", str(home / "identity"), ACCOUNT + "@" + HOST]
-
-
-def _pump(peer, proc, upload):
-    try:
-        if upload:
-            while data := peer.recv(65536):
-                proc.stdin.write(data)
-                proc.stdin.flush()
-        else:
-            while data := proc.stdout.read1(65536):
-                peer.sendall(data)
-    except (OSError, ValueError):
-        pass
-    finally:
-        if upload:
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
-        else:
-            try:
-                peer.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-
-
-@contextmanager
-def managed_stream(ctx):
-    # No ssh-agent, OpenSSH config, key discovery or plaintext key file.
-    import paramiko
-    key, host = ctx.installation
-    try:
-        with socket.create_connection((HOST, 22), timeout=10) as sock, paramiko.Transport(sock) as client:
-            client.get_security_options().key_types = (host.get_name(),)
-            client.start_client(timeout=10)
-            if client.get_remote_server_key() != host:
-                raise OSError("host key mismatch")
-            client.auth_timeout = 10
-            client.auth_publickey(ACCOUNT, key)
-            if not client.is_authenticated():
-                raise OSError("authentication failed")
-            with client.open_session(timeout=10) as channel:
-                channel.settimeout(30)
-                channel.invoke_shell()
-                local, peer = socket.socketpair()
-                with local, peer:
-                    def relay(reader, writer):
-                        try:
-                            while data := reader.recv(65536):
-                                writer.sendall(data)
-                        except (OSError, EOFError):
-                            pass
-                        finally:
-                            try:
-                                writer.shutdown(socket.SHUT_WR)
-                            except (OSError, EOFError):
-                                pass
-                    threads = [threading.Thread(target=relay, args=pair, daemon=True)
-                               for pair in ((peer, channel), (channel, peer))]
-                    for thread in threads:
-                        thread.start()
-                    try:
-                        local.settimeout(25)
-                        with ctx.wrap_socket(local, server_hostname="127.0.0.1") as tls:
-                            yield tls
-                    finally:
-                        channel.close()
-                        peer.close()
-                        for thread in threads:
-                            thread.join(2)
-    except paramiko.SSHException:
-        raise OSError("installation tunnel unavailable") from None
-
-
-@contextmanager
-def tunnel(cancelled, ctx):
-    """The account accepts only a single stdio stream to the local TLS gateway."""
     if cancelled.is_set():
-        raise InterruptedError()
-    if getattr(ctx, "installation", None):
-        with ExitStack() as stack:
-            try:
-                tls = stack.enter_context(managed_stream(ctx))
-            except ssl.SSLCertVerificationError:
-                if not getattr(ctx, "previous", None):
-                    raise
-                tls = stack.enter_context(managed_stream(ctx.previous))
-            # Never retry a request once the caller has started sending it.
-            yield tls
-        return
-    local, peer = socket.socketpair()
-    with local, peer, subprocess.Popen(command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
-        threads = [threading.Thread(target=_pump, args=(peer, proc, direction), daemon=True)
-                   for direction in (True, False)]
-        try:
-            for thread in threads:
-                thread.start()
-            local.settimeout(25)
-            with ctx.wrap_socket(local, server_hostname="127.0.0.1") as tls:
-                yield tls
-        finally:
-            try:
-                peer.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            if proc.poll() is None:
-                proc.terminate()
-            proc.wait(timeout=5)
-            for thread in threads:
-                if thread.ident:
-                    thread.join(2)
+        raise InterruptedError("cancelled")
+    req_headers = signed_headers(creds, "/v1/gear", body)
+    conn, prefix = _open_connection(base_url(), timeout=30)
+    try:
+        if cancelled.is_set():
+            raise InterruptedError("cancelled")
+        conn.request("POST", prefix + "/v1/gear", bytes(body), req_headers)
+        res = conn.getresponse()
+        raw_headers = {k.lower(): v for k, v in res.getheaders()}
+        data = res.read(MAX_RESPONSE_BYTES + 1)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise OSError("response too large")
+        return res.status, raw_headers, data
+    finally:
+        conn.close()
+
+
+def fetch_catalog(etag=None, timeout=8):
+    """Fetch /v1/catalog with optional ETag. Returns (status, new_etag, data_or_none)."""
+    req_headers = {}
+    if etag:
+        req_headers["If-None-Match"] = etag
+    conn, prefix = _open_connection(base_url(), timeout=timeout)
+    try:
+        conn.request("GET", prefix + "/v1/catalog", headers=req_headers)
+        res = conn.getresponse()
+        new_etag = res.getheader("ETag")
+        if res.status == 304:
+            res.read()
+            return 304, new_etag or etag, None
+        data = res.read(MAX_CATALOG_BYTES + 1)
+        if len(data) > MAX_CATALOG_BYTES:
+            raise OSError("catalog too large")
+        return res.status, new_etag, data
+    finally:
+        conn.close()

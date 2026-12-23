@@ -61,16 +61,19 @@ class SigningTests(unittest.TestCase):
         name = "EAB-gear-"+secrets.token_hex(16)
         with gear_enrollment.SigningKey(name, create=True) as key:
             try:
-                headers = signing.headers(SimpleNamespace(signing_key=name),"/v1/renew",b"hello")
-                self.assertIn("Signature",headers)
+                headers = signing.headers(SimpleNamespace(signing_key=name, device_id="eab-" + "0" * 32), "/v1/gear", b"hello")
+                self.assertIn("Signature", headers)
+                self.assertEqual(headers["X-EAB-Device"], "eab-" + "0" * 32)
             finally:
                 key.delete()
 
     def test_timeout_never_retries(self):
+        from src import gear_access
         key = FixtureKey()
-        with patch.object(gear_export, "signed_headers", return_value=key.headers(b"hello")), \
-                patch.object(gear_export.http.client,"HTTPSConnection") as mock:
+        with patch.object(gear_access, "base_url", return_value="https://gear.dpadpa.com"), \
+                patch.object(signing, "headers", return_value=key.headers(b"hello")), \
+                patch.object(gear_access.http.client, "HTTPSConnection") as mock:
             mock.return_value.getresponse.side_effect = TimeoutError()
-            with self.assertRaisesRegex(gear_export.Incomplete, "server"):
-                gear_export.request_export(Mock(),None,b"hello",False,threading.Event())
+            with self.assertRaises(TimeoutError):
+                gear_access.post_gear(SimpleNamespace(signing_key="k", device_id="eab-" + "0" * 32), b"hello", threading.Event())
             mock.return_value.request.assert_called_once()

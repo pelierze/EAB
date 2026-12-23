@@ -35,15 +35,16 @@ datas = collect_images() + collect_runtime_files(SPECPATH) + [
     includes=['config.yaml', 'models/*.onnx'],
 )
 
-# Only the public Ed25519 pin goes into the frozen PYZ. Unpinned builds reject invitations.
+# Only optional public Ed25519 pin and tab flag go into the frozen PYZ.
 pin = os.environ.get("EAB_APPROVAL_PUBLIC_HEX", "")
 if pin and (len(pin) != 64 or len(bytes.fromhex(pin)) != 32):
     raise ValueError("invalid approval public key")
+enable_gear_tab = os.environ.get("EAB_DISABLE_GEAR_TAB") != "1"
 pin_root = os.path.join(workpath, "approval")
 os.makedirs(pin_root, exist_ok=True)
 with open(os.path.join(pin_root, "gear_approval_pin.py"), "w", encoding="ascii") as output:
     output.write("PIN = " + repr(pin or None) + "\n")
-    output.write("ENABLE_GEAR_TAB = " + repr(bool(pin) and os.environ.get("EAB_GEAR_TRIAL") == "1"))
+    output.write("ENABLE_GEAR_TAB = " + repr(enable_gear_tab))
 
 a = Analysis(
     ['main.py'],
@@ -51,7 +52,8 @@ a = Analysis(
     binaries=[],
     datas=datas,
     hiddenimports=[
-        'src.gear_enrollment', 'src.gear_signing', 'src.gear_access', 'gear_approval_pin', 'win32security', 'win32file', 'paramiko',
+        'src.gear_enrollment', 'src.gear_signing', 'src.gear_access', 'src.gear_catalog_sync',
+        'gear_approval_pin', 'win32security', 'win32file',
         'cv2', 'numpy', 'PIL', 'tkinter', 'rapidocr_onnxruntime',
     ] + collect_submodules('src.backend') + collect_submodules('src.core', filter=lambda name: name != 'src.core.process_guard') + collect_submodules('src.display') + collect_submodules('src.event') + collect_submodules('src.finder'),
     hookspath=[],

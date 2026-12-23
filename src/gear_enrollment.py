@@ -1,35 +1,33 @@
-"""Version 1 invitation exchange. No network, CA or administrator configuration."""
+"""Public-mode device key management and PoW helper.
+
+Uses a current-user persisted Windows CNG ECDSA P-256 key (non-exportable)
+and DPAPI-protected local metadata. No administrator CA or invitation files.
+"""
 import base64
 import ctypes as c
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import stat
 import tempfile
-import time
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization as ser
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, utils
-from cryptography.hazmat.primitives.serialization.ssh import SSHCertificateType
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 from .gear_access import folder, user_secret
 
-try:
-    from gear_approval_pin import PIN
-except ImportError:
-    PIN = None  # Unprovisioned builds cannot enroll.
-
-PROFILE = "cng-software-dpapi-v1"
-VERSION = 1
+DEVICE_RE = re.compile(r"^eab-[0-9a-f]{32}$")
+NONCE_RE = re.compile(r"^[0-9A-Za-z._-]{1,64}$")
+KEY_NAME_RE = re.compile(r"^EAB-gear-[0-9a-f]{32}$")
+REGISTRATION_DIR_NAME = "registration-v2"
 
 
 def encode(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def digest(value):
@@ -50,38 +48,56 @@ def public(key):
 
 def require(ok):
     if not ok:
-        raise ValueError("invalid enrollment")
+        raise ValueError("invalid registration")
 
 
-def verified(package, kind, pin=None):
-    pin = pin or PIN
-    require(pin and package["kind"] == kind and package["version"] == VERSION)
-    body = dict(package)
-    signature = raw(body.pop("signature"))
-    ed25519.Ed25519PublicKey.from_public_bytes(bytes.fromhex(pin)).verify(signature, encode(body))
-    require(body["issued"] <= time.time() < body["expires"])
-    return body
+def pow_valid(seed, nonce, difficulty):
+    if not isinstance(seed, str) or not isinstance(nonce, str) or not NONCE_RE.fullmatch(nonce):
+        return False
+    if type(difficulty) is not int or not 1 <= difficulty <= 32:
+        return False
+    h = hashlib.sha256(f"{seed}:{nonce}".encode("ascii")).digest()
+    return (int.from_bytes(h, "big") >> (256 - difficulty)) == 0
+
+
+def solve_pow(seed, difficulty, cancelled=None, *, max_iterations=1 << 28):
+    """Find an ASCII hex nonce so SHA-256(f'{seed}:{nonce}') has >= difficulty leading zero bits."""
+    if not isinstance(seed, str) or not seed.isascii():
+        raise ValueError("invalid pow seed")
+    if type(difficulty) is not int or not 1 <= difficulty <= 28:
+        raise ValueError("unsupported pow difficulty")
+    prefix = (seed + ":").encode("ascii")
+    shift = 256 - difficulty
+    for counter in range(max_iterations):
+        if cancelled is not None and (counter & 4095) == 0 and cancelled.is_set():
+            raise InterruptedError("cancelled")
+        nonce = format(counter, "x")
+        h = hashlib.sha256(prefix + nonce.encode("ascii")).digest()
+        if (int.from_bytes(h, "big") >> shift) == 0:
+            return nonce
+    raise RuntimeError("pow exhausted")
 
 
 class SigningKey:
     """Current-user persisted CNG P-256 key. Never request private material."""
+
     def __init__(self, name, create=False):
-        require(re.fullmatch("EAB-gear-[0-9a-f]{32}", name))
+        require(bool(KEY_NAME_RE.fullmatch(name)))
         self.api = c.WinDLL("ncrypt")
         self.provider = c.c_void_p()
         self.key = c.c_void_p()
-        self.check(self.api.NCryptOpenStorageProvider(c.byref(self.provider),
-                                                      "Microsoft Software Key Storage Provider", 0))
+        self.check(self.api.NCryptOpenStorageProvider(
+            c.byref(self.provider), "Microsoft Software Key Storage Provider", 0))
         try:
             if create:
-                self.check(self.api.NCryptCreatePersistedKey(self.provider, c.byref(self.key),
-                                                             "ECDSA_P256", name, 0, 0))
+                self.check(self.api.NCryptCreatePersistedKey(
+                    self.provider, c.byref(self.key), "ECDSA_P256", name, 0, 0))
                 self.check(self.api.NCryptFinalizeKey(self.key, 0))
             else:
                 self.check(self.api.NCryptOpenKey(self.provider, c.byref(self.key), name, 0, 0x40))
             policy, size = c.c_ulong(), c.c_ulong()
-            self.check(self.api.NCryptGetProperty(self.key, "Export Policy", c.byref(policy),
-                                                   4, c.byref(size), 0))
+            self.check(self.api.NCryptGetProperty(
+                self.key, "Export Policy", c.byref(policy), 4, c.byref(size), 0))
             require(policy.value == 0 and size.value == 4)
         except Exception:
             self.close()
@@ -94,15 +110,15 @@ class SigningKey:
 
     def public_key(self):
         buf, size = c.create_string_buffer(72), c.c_ulong()
-        self.check(self.api.NCryptExportKey(self.key, None, "ECCPUBLICBLOB", None,
-                                             buf, 72, c.byref(size), 0))
+        self.check(self.api.NCryptExportKey(
+            self.key, None, "ECCPUBLICBLOB", None, buf, 72, c.byref(size), 0))
         require(size.value == 72 and buf.raw[:4] == b"ECS1")
-        return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04"+buf.raw[8:])
+        return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + buf.raw[8:])
 
     def sign(self, data):
         buf, size = c.create_string_buffer(64), c.c_ulong()
-        self.check(self.api.NCryptSignHash(self.key, None, hashlib.sha256(data).digest(), 32,
-                                            buf, 64, c.byref(size), 0x40))
+        self.check(self.api.NCryptSignHash(
+            self.key, None, hashlib.sha256(data).digest(), 32, buf, 64, c.byref(size), 0x40))
         require(size.value == 64)
         return utils.encode_dss_signature(int.from_bytes(buf.raw[:32]), int.from_bytes(buf.raw[32:]))
 
@@ -134,12 +150,16 @@ def check_path(path):
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
 
 
-def store(create=False):
+def registration_store(create=False):
+    root = folder().parent / REGISTRATION_DIR_NAME
+    check_path(root)
+    if os.name != "nt":
+        if create:
+            root.mkdir(parents=True, exist_ok=True)
+        return root
     import win32api
     import win32file
     import win32security as sec
-    root = folder().parent / "enrollment-v1"
-    check_path(root)
     token = sec.OpenProcessToken(win32api.GetCurrentProcess(), 8)
     sid = sec.GetTokenInformation(token, sec.TokenUser)[0]
     if create and not root.exists():
@@ -148,11 +168,12 @@ def store(create=False):
         attr.SECURITY_DESCRIPTOR = sec.ConvertStringSecurityDescriptorToSecurityDescriptor(
             "D:P(A;OICI;FA;;;" + sec.ConvertSidToStringSid(sid) + ")", 1)
         win32file.CreateDirectory(str(root), attr)
-    for item in [root, *root.iterdir()]:
-        check_path(item)
-        acl = sec.GetFileSecurity(str(item), sec.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
-        require(acl and acl.GetAceCount() == 1 and acl.GetAce(0)[2] == sid
-                and acl.GetAce(0)[0][0] == sec.ACCESS_ALLOWED_ACE_TYPE)
+    if root.exists():
+        for item in [root, *root.iterdir()]:
+            check_path(item)
+            acl = sec.GetFileSecurity(str(item), sec.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+            require(acl and acl.GetAceCount() == 1 and acl.GetAce(0)[2] == sid
+                    and acl.GetAce(0)[0][0] == sec.ACCESS_ALLOWED_ACE_TYPE)
     return root
 
 
@@ -165,143 +186,78 @@ def save_new(path, data):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        # Windows rename refuses any existing destination.
-        require(os.name == "nt")
-        tmp.rename(path)
+        if os.name == "nt":
+            tmp.rename(path)
+        else:
+            os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
 
-def read_package(path):
+def _write_state(root, data):
+    path = root / "state.dpapi"
     check_path(path)
-    require(path.stat().st_size <= 65536)
-    return json.loads(path.read_bytes())
+    stream = tempfile.NamedTemporaryFile(dir=root, delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(user_secret(encode(data), protect=True))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def keys(request):
-    ssh = ser.load_ssh_public_key(request["ssh"].encode())
-    csr = x509.load_pem_x509_csr(request["csr"].encode())
-    signer = ser.load_der_public_key(raw(request["signer"]))
-    require(isinstance(ssh, ed25519.Ed25519PublicKey) and csr.is_signature_valid
-            and isinstance(csr.public_key(), ec.EllipticCurvePublicKey)
-            and isinstance(csr.public_key().curve, ec.SECP256R1)
-            and isinstance(signer, ec.EllipticCurvePublicKey)
-            and isinstance(signer.curve, ec.SECP256R1) and signer != csr.public_key())
-    require(ssh.public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode() == request["ssh"]
-            and not csr.extensions and csr.public_bytes(ser.Encoding.PEM).decode() == request["csr"]
-            and csr.subject == x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, request["invite"])]))
-    return ssh, csr.public_key(), signer
+def load_registration():
+    """Return dict(device, key, public_key) if registered and usable, else None."""
+    root = registration_store(create=False)
+    state_path = root / "state.dpapi"
+    if not state_path.exists():
+        return None
+    data = json.loads(user_secret(state_path.read_bytes()))
+    require(isinstance(data, dict))
+    device_id = data.get("device")
+    key_name = data.get("key")
+    pub_b64 = data.get("public_key")
+    require(isinstance(device_id, str) and bool(DEVICE_RE.fullmatch(device_id)))
+    require(isinstance(key_name, str) and bool(KEY_NAME_RE.fullmatch(key_name)))
+    require(isinstance(pub_b64, str) and bool(pub_b64))
+    with SigningKey(key_name) as key:
+        require(b64(public(key.public_key())) == pub_b64)
+    return {"device": device_id, "key": key_name, "public_key": pub_b64}
 
 
-def fingerprints(request):
-    return [hashlib.sha256(public(key)).hexdigest() for key in keys(request)]
+def save_registration(device_id, key_name, public_der_b64):
+    require(bool(DEVICE_RE.fullmatch(device_id)))
+    require(bool(KEY_NAME_RE.fullmatch(key_name)))
+    root = registration_store(create=True)
+    _write_state(root, {"device": device_id, "key": key_name, "public_key": public_der_b64})
 
 
-def verify_request(request):
-    require(re.fullmatch("[0-9a-f]{48}", request["invite"]))
-    require(request["profile"] == PROFILE and request["version"] == VERSION)
-    ssh, tls, signer = keys(request)
-    body = dict(request)
-    proofs = body.pop("proofs")
-    data = encode(body)
-    ssh.verify(raw(proofs[0]), data)
-    for key, proof in zip((tls, signer), proofs[1:], strict=True):
-        key.verify(raw(proof), data, ec.ECDSA(hashes.SHA256()))
-    return digest(fingerprints(request))
-
-
-def pending():
-    root = store()
-    state = json.loads(user_secret((root / "request.dpapi").read_bytes()))
-    require(state["home"] == str(root))
-    request = state["request"]
-    verify_request(request)
-    ssh, tls, signer = keys(request)
-    with SigningKey(state["key"]) as key:
-        require(key.public_key() == signer)
-    require(ser.load_ssh_private_key(raw(state["identity"]), None).public_key() == ssh)
-    if not (root / "client.key").exists():
-        save_new(root / "client.key", raw(state["encrypted"]))
-    require(ser.load_pem_private_key((root / "client.key").read_bytes(),
-                                     raw(state["password"])).public_key() == tls)
-    return state
-
-
-def begin(invite):
-    body = verified(invite, "invite")
-    require(re.fullmatch("[0-9a-f]{48}", body["id"]))
-    require(body["profile"] == PROFILE and body["expires"] - body["issued"] <= 86400)
-    import paramiko
-    root = store(True)
-    if (root / "request.dpapi").exists():
-        state = pending()
-        require(state["request"]["invite"] == body["id"])
-        return state["request"]
-    ssh = ed25519.Ed25519PrivateKey.generate()
-    identity = ssh.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH, ser.NoEncryption())
-    require(paramiko.Ed25519Key.from_private_key(io.StringIO(identity.decode())).can_sign())
-    tls = ec.generate_private_key(ec.SECP256R1())
-    csr = x509.CertificateSigningRequestBuilder().subject_name(
-        x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, body["id"])]))
-    password = secrets.token_hex(32).encode()
-    name = "EAB-gear-" + secrets.token_hex(16)
-    with SigningKey(name, True) as key:
+def reset_registration():
+    """Delete the local CNG signing key and DPAPI state so the next export re-registers."""
+    root = folder().parent / REGISTRATION_DIR_NAME
+    if not root.exists():
+        return False
+    key_name = None
+    state_path = root / "state.dpapi"
+    if state_path.exists():
         try:
-            request = dict(version=VERSION, profile=PROFILE, invite=body["id"],
-                           ssh=ssh.public_key().public_bytes(ser.Encoding.OpenSSH,
-                                                             ser.PublicFormat.OpenSSH).decode(),
-                           csr=csr.sign(tls, hashes.SHA256()).public_bytes(ser.Encoding.PEM).decode(),
-                           signer=b64(public(key.public_key())))
-            data = encode(request)
-            request["proofs"] = [b64(ssh.sign(data)), b64(tls.sign(data, ec.ECDSA(hashes.SHA256()))),
-                                 b64(key.sign(data))]
-            verify_request(request)
-            state = dict(home=str(root), request=request, password=b64(password), key=name,
-                         encrypted=b64(tls.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8,
-                                                         ser.BestAvailableEncryption(password))),
-                         identity=b64(identity))
-            save_new(root / "request.dpapi", user_secret(encode(state), protect=True))
+            data = json.loads(user_secret(state_path.read_bytes()))
+            if isinstance(data, dict) and isinstance(data.get("key"), str):
+                key_name = data["key"]
         except Exception:
-            key.delete()
-            raise
-    save_new(root / "client.key", raw(state["encrypted"]))
-    return request
+            pass
+    if key_name and KEY_NAME_RE.fullmatch(key_name):
+        try:
+            with SigningKey(key_name) as key:
+                key.delete()
+        except Exception:
+            pass
+    shutil.rmtree(root, ignore_errors=False)
+    return True
 
 
-def validate_approval(package, request, pin=None):
-    body = verified(package, "approval", pin)
-    require(body["request"] == digest(request) and body["keys"] == fingerprints(request)
-            and re.fullmatch("gear-[a-f0-9]{32}", body["device"]))
-    ssh, tls, _ = keys(request)
-    cert = x509.load_pem_x509_certificate(body["client"].encode())
-    identity = ser.load_ssh_public_identity(body["certificate"].encode())
-    identity.verify_cert_signature()
-    require(identity.type == SSHCertificateType.USER and identity.public_key() == ssh
-            and identity.valid_principals == [body["device"].encode()]
-            and cert.public_key() == tls and identity.valid_after <= time.time()
-            and cert.not_valid_before_utc.timestamp() <= time.time()
-            and body["expires"] <= min(identity.valid_before, cert.not_valid_after_utc.timestamp()))
-    require(isinstance(ser.load_ssh_public_key(body["host"].encode()), ed25519.Ed25519PublicKey))
-    server = x509.load_pem_x509_certificate(body["server"].encode())
-    require(server.not_valid_before_utc.timestamp() <= time.time() < server.not_valid_after_utc.timestamp())
-    return body
-
-
-def install(package):
-    state = pending()
-    validate_approval(package, state["request"])
-    root = store()
-    for name, data in [("client.pem", package["client"].encode()), ("approval.json", encode(package))]:
-        path = root / name
-        if path.exists():
-            require(path.read_bytes() == data)
-        else:
-            save_new(path, data)
-
-
-def credentials():
-    root = store()
-    state = pending()
-    body = validate_approval(read_package(root / "approval.json"), state["request"])
-    require((root / "client.pem").read_bytes() == body["client"].encode())
-    return root, state, body
+def new_key_name():
+    return "EAB-gear-" + secrets.token_hex(16)

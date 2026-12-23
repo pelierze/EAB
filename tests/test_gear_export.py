@@ -14,21 +14,18 @@ from src import gear_export as ge
 
 class ExportTests(unittest.TestCase):
     def test_validation_reason_and_legacy_fallback(self):
-        with patch.object(ge, "signed_headers", return_value={}), \
-                patch.object(ge.http.client, "HTTPSConnection") as https:
-            for reason, expected in [("GEAR_ID_MISMATCH", "GEAR_ID_MISMATCH"),
-                                     ("unknown", "login"), (None, "login")]:
-                raw = json.dumps({"error": "login", "reason": reason}).encode()
-                https.return_value.getresponse.return_value = Mock(
-                    status=422, length=len(raw), read=lambda: raw,
-                    getheader=lambda _: "application/json")
-                with self.assertRaisesRegex(ge.Incomplete, "^" + expected + "$"):
-                    ge.request_export(None, None, b"", None, threading.Event())
+        for reason, expected in [("GEAR_ID_MISMATCH", "GEAR_ID_MISMATCH"),
+                                 ("unknown", "login"), (None, "login")]:
+            raw = json.dumps({"error": "login", "reason": reason}).encode()
+            with self.assertRaisesRegex(ge.Incomplete, "^" + expected + "$"):
+                ge.parse_export_response(422, {"content-type": "application/json"}, raw, None)
 
     def test_unconfigured_and_not_admin(self):
         for admin, key in ((False, "admin"), (True, "setup")):
             post = Mock()
-            with patch.object(ge, "admin", return_value=admin), patch.dict(ge.os.environ, {}, clear=True), patch.object(ge.gear_pktmon, "capture") as capture:
+            with patch.object(ge, "admin", return_value=admin), \
+                    patch.object(ge, "ensure_registered", side_effect=ge.RegistrationError("setup")), \
+                    patch.object(ge.gear_pktmon, "capture") as capture:
                 ge.collect(None, (None, False, False), threading.Event(), threading.Event(), post)
             capture.assert_not_called()
             self.assertEqual(post.call_args_list, [call(key, None), call("done", None)])
@@ -47,7 +44,7 @@ class ExportTests(unittest.TestCase):
     def test_cancel_skips_upload(self):
         cancel = threading.Event()
         post = Mock()
-        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), players=lambda: [123]), \
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [123]), \
                 patch.object(ge.gear_pktmon, "capture", side_effect=lambda *a, **kw: cancel.set()), \
                 patch.object(ge, "export_data") as upload:
             ge.collect(None, (None, False, True), threading.Event(), cancel, post)
@@ -79,20 +76,21 @@ class ExportTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "capture interrupted"):
                 pkt.capture(123, io.StringIO())
 
-    def test_unrelated_data_never_enters_tunnel(self):
-        with patch.object(ge, "tunnel") as tunnel:
+    def test_unrelated_data_never_enters_network(self):
+        with patch.object(ge, "post_gear") as send:
             for b in (b"Z"*72000, random.Random(7).randbytes(72000), bytes(range(256))*300):
                 with self.assertRaisesRegex(ge.Incomplete, "login"):
                     ge.export_data(Mock(blocks=lambda: [b]), False, None, threading.Event())
-            tunnel.assert_not_called()
+            send.assert_not_called()
 
     def test_mixed_samples(self):
         data = bytearray(random.Random(8).randbytes(72000))
         for i in range(512, len(data), 16):
             data[i] = data[i-256]
-        with patch.object(ge, "tunnel"), patch.object(ge, "request_export") as send:
+        with patch.object(ge, "post_gear", return_value=(200, {"content-type": "application/json"}, b"{}")) as send, \
+                patch.object(ge, "parse_export_response", return_value={"ok": True}):
             ge.export_data(Mock(blocks=lambda: [b"Z"*72000, data]), False, None, threading.Event())
-            self.assertEqual(send.call_args.args[2][9:], data)
+            self.assertEqual(send.call_args.args[1][9:], data)
 
     def test_lost_player(self):
         pkt = ge.gear_pktmon
@@ -100,20 +98,19 @@ class ExportTests(unittest.TestCase):
             pkt.record(1, Mock(), Mock(), Mock(), None, None, lambda: False)
 
     def test_fail_closed(self):
-        self.enterContext(patch.object(ge, "signed_headers", return_value={}))
         responses = Mock()
-        with patch.object(ge, "likely_game_response", return_value=True), patch.object(ge, "tunnel"), patch.object(ge.http.client, "HTTPSConnection") as https:
-            conn = https.return_value
+        with patch.object(ge, "likely_game_response", return_value=True), \
+                patch.object(ge, "post_gear") as send:
             for blocks, key in [([], "login"), ([bytes(66000)], "storage"), ([bytes(66000)]*7, "limit")]:
                 responses.blocks.return_value = blocks
                 with self.assertRaisesRegex(ge.Incomplete, key):
                     ge.export_data(responses, True, None, threading.Event())
-            conn.request.assert_not_called()
+            send.assert_not_called()
             for status, key in [(302, "server"), (403, "setup"), (429, "limit")]:
-                conn.getresponse.return_value.status = status
+                send.return_value = (status, {}, b"")
                 with self.assertRaisesRegex(ge.Incomplete, key):
                     ge.export_data(Mock(blocks=lambda: [bytes(66000)]), False, None, threading.Event())
-            self.assertEqual(conn.request.call_count, 3)
+            self.assertEqual(send.call_count, 3)
 
     def test_exclusive_save(self):
         with tempfile.TemporaryDirectory() as d:
@@ -162,7 +159,7 @@ class ExportTests(unittest.TestCase):
         for expired in (True, False):
             post = Mock()
             with tempfile.TemporaryDirectory() as d, patch.multiple(
-                    ge, admin=lambda: True, credentials=Mock(), players=lambda: [123],
+                    ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [123],
                     gear_dir=lambda: Path(d)/"gears", export_data=Mock(return_value=result)), patch.object(
                     ge.gear_pktmon, "capture", return_value=Mock(timed_out=expired)):
                 ge.collect(None, (None, False, False), threading.Event(), threading.Event(), post)
@@ -203,7 +200,7 @@ class ExportTests(unittest.TestCase):
         )
         post = Mock()
         with tempfile.TemporaryDirectory() as d, patch.multiple(
-                ge, admin=lambda: True, credentials=Mock(), players=lambda: [123],
+                ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [123],
                 gear_dir=lambda: Path(d)/"gears", export_data=Mock(return_value=result)), patch.object(
                 ge.gear_pktmon, "capture", return_value=Mock(timed_out=False, excluded_unverified=False)):
             ge.collect(None, (None, False, None), threading.Event(), threading.Event(), post)
@@ -248,7 +245,7 @@ class ExportTests(unittest.TestCase):
         )
         post2 = Mock()
         with tempfile.TemporaryDirectory() as d, patch.multiple(
-                ge, admin=lambda: True, credentials=Mock(), players=lambda: [123],
+                ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [123],
                 gear_dir=lambda: Path(d)/"gears", export_data=Mock(return_value=guardian_only)), patch.object(
                 ge.gear_pktmon, "capture", return_value=Mock(timed_out=False, excluded_unverified=False)):
             ge.collect(None, (None, False, None), threading.Event(), threading.Event(), post2)
@@ -324,10 +321,10 @@ class ExportTests(unittest.TestCase):
                 blocks.extend([b"x" * 72000] * 2)
             response.blocks = lambda: iter(blocks)
             with tempfile.TemporaryDirectory() as d, patch.multiple(
-                    ge, admin=lambda: True, credentials=Mock(), players=lambda: [123],
+                    ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [123],
                     gear_dir=lambda: Path(d), likely_game_response=lambda block: block == good,
-                    tunnel=Mock(return_value=nullcontext(1)),
-                    request_export=Mock(return_value=result)), patch.object(
+                    post_gear=Mock(return_value=(200, {"content-type": "application/json"}, b"{}")),
+                    parse_export_response=Mock(return_value=result)), patch.object(
                     ge.gear_pktmon, "capture", return_value=response), patch.object(
                     ge.messagebox, "showwarning") as warning:
                 ge.collect(None, (None, False, False), tab.stop, tab.cancelled,
@@ -362,7 +359,7 @@ class ExportTests(unittest.TestCase):
 
     def test_unconfirmed_cleanup_prevents_upload(self):
         post = Mock()
-        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), players=lambda: [123]), \
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [123]), \
                 patch.object(ge.gear_pktmon, "capture", side_effect=RuntimeError("check session state")), \
                 patch.object(ge, "export_data") as upload:
             ge.collect(None, (None, False, False), threading.Event(), threading.Event(), post)
@@ -384,7 +381,7 @@ class ExportTests(unittest.TestCase):
 
     def test_no_packet_error_skips_server(self):
         post = Mock()
-        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), players=lambda: [123]), \
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(), players=lambda: [123]), \
                 patch.object(ge.gear_pktmon, "capture", side_effect=TimeoutError("no game packets")), \
                 patch.object(ge, "export_data") as upload:
             ge.collect(None, (None, False, False), threading.Event(), threading.Event(), post)
@@ -392,6 +389,9 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(post.call_args_list, [call("no_packets", None), call("done", None)])
 
     def test_storage_and_duplicate_hero_ownership(self):
+        from src import gear_catalog_sync as cat_sync
+        cat_sync.set_overlay({})
+        self.addCleanup(cat_sync.set_overlay, None)
         root = ge.tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
