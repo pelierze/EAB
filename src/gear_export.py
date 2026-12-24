@@ -17,6 +17,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import unicodedata
 
 from tools import gear_pktmon
 from . import i18n
@@ -372,6 +373,450 @@ ERRORS = {
 }
 
 
+def _fit_display_text(text, max_weight=20):
+    """Truncate wide/long display text cleanly with ellipsis without mutating stored data."""
+    if not text:
+        return ""
+    weight = 0
+    for idx, ch in enumerate(text):
+        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if weight + w > max_weight:
+            return text[:idx].rstrip() + "…"
+        weight += w
+    return text
+
+
+class VirtualGearTable(ttk.Frame):
+    """Virtualized pooled Canvas table rendering only visible rows and columns."""
+
+    ROW_HEIGHT = 26
+    HEADER_HEIGHT = 28
+    BG_EVEN = "#fbf6ee"
+    BG_ODD = "#eee4d4"
+    BG_HEADER = "#e8dbc8"
+    BG_SELECT = "#7a5c3e"
+    FG_TEXT = "#2f261f"
+    FG_SELECT = "#ffffff"
+    BORDER = "#d2c0a8"
+    HEADER_BORDER = "#c9b69f"
+    FONT_BODY = ("맑은 고딕", 9)
+    FONT_HEADER = ("맑은 고딕", 9, "bold")
+
+    def __init__(self, parent, columns, widths):
+        super().__init__(parent)
+        self.columns = tuple(columns)
+        self.widths = tuple(widths)
+        self._col_index = {c: i for i, c in enumerate(self.columns)}
+        self._col_x = []
+        x = 0
+        for w in self.widths:
+            self._col_x.append((x, x + w))
+            x += w
+        self._total_width = x
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        self.header_canvas = tk.Canvas(
+            self,
+            height=self.HEADER_HEIGHT,
+            bg=self.BG_HEADER,
+            highlightthickness=1,
+            highlightbackground=self.HEADER_BORDER,
+            bd=0,
+            cursor="hand2",
+            scrollregion=(0, 0, self._total_width, self.HEADER_HEIGHT),
+        )
+        self.body_canvas = tk.Canvas(
+            self,
+            height=14 * self.ROW_HEIGHT,
+            bg=self.BG_EVEN,
+            highlightthickness=1,
+            highlightbackground=self.HEADER_BORDER,
+            bd=0,
+            takefocus=True,
+            scrollregion=(0, 0, self._total_width, 14 * self.ROW_HEIGHT),
+        )
+        self.vscroll = ttk.Scrollbar(self, orient="vertical", command=self.yview)
+        self.hscroll = ttk.Scrollbar(self, orient="horizontal", command=self.xview)
+        self.body_canvas.configure(xscrollcommand=self._on_body_xscroll)
+
+        self.header_canvas.grid(row=0, column=0, sticky="ew")
+        corner = tk.Frame(self, bg=self.BG_HEADER, width=16, height=self.HEADER_HEIGHT,
+                          highlightthickness=1, highlightbackground=self.HEADER_BORDER)
+        corner.grid(row=0, column=1, sticky="nsew")
+        self.body_canvas.grid(row=1, column=0, sticky="nsew")
+        self.vscroll.grid(row=1, column=1, sticky="ns")
+        self.hscroll.grid(row=2, column=0, sticky="ew")
+
+        self._header_text_ids = {}
+        self._heading_texts = {}
+        self._heading_commands = {}
+        for col, (cx0, cx1) in zip(self.columns, self._col_x):
+            self.header_canvas.create_rectangle(
+                cx0, 0, cx1, self.HEADER_HEIGHT,
+                fill=self.BG_HEADER, outline=self.HEADER_BORDER,
+            )
+            tid = self.header_canvas.create_text(
+                (cx0 + cx1) // 2, self.HEADER_HEIGHT // 2,
+                text="", fill=self.FG_TEXT, font=self.FONT_HEADER,
+            )
+            self._header_text_ids[col] = tid
+            self._heading_texts[col] = ""
+
+        self._owner_idx = self._col_index.get("owner")
+        self._tk_call = self.body_canvas.tk.call
+        self._body_w = self.body_canvas._w
+        self._rows = []
+        self._row_index = {}
+        self._top_row = 0
+        self._selected_iid = None
+        self._render_job = None
+        self._last_vline_h = -1
+        self._last_body_h = 0
+
+        self._rects = []
+        self._texts = []
+        self._slot_visible = []
+        self._slot_bg = []
+        self._slot_row = []
+        self._slot_y = []
+        self._cell_txt = []
+        self._cell_fg = []
+        self._vlines = [
+            self.body_canvas.create_line(cx1, 0, cx1, 0, fill=self.BORDER, state="hidden")
+            for _cx0, cx1 in self._col_x
+        ]
+
+        self.header_canvas.bind("<Button-1>", self._on_header_click)
+        self.header_canvas.bind("<MouseWheel>", self._on_mousewheel)
+        self.body_canvas.bind("<Button-1>", self._on_body_click)
+        self.body_canvas.bind("<MouseWheel>", self._on_mousewheel)
+        self.body_canvas.bind("<Configure>", self._on_body_configure)
+        self.body_canvas.bind("<Up>", lambda _e: self._move_selection(-1))
+        self.body_canvas.bind("<Down>", lambda _e: self._move_selection(1))
+        self.body_canvas.bind("<Prior>", lambda _e: self._move_selection(-self._visible_full_rows()))
+        self.body_canvas.bind("<Next>", lambda _e: self._move_selection(self._visible_full_rows()))
+        self.body_canvas.bind("<Home>", lambda _e: self._select_index(0))
+        self.body_canvas.bind("<End>", lambda _e: self._select_index(len(self._rows) - 1))
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_destroy(self, event=None):
+        if event is None or getattr(event, "widget", None) is self:
+            if self._render_job is not None:
+                try:
+                    self.after_cancel(self._render_job)
+                except tk.TclError:
+                    pass
+                self._render_job = None
+
+    def _visible_full_rows(self):
+        h = self.body_canvas.winfo_height()
+        if h <= 1:
+            return 14
+        return max(1, h // self.ROW_HEIGHT)
+
+    def _ensure_pool(self, needed):
+        added = False
+        n_cols = len(self.columns)
+        while len(self._rects) < needed:
+            sr = len(self._rects)
+            y0 = sr * self.ROW_HEIGHT
+            y1 = y0 + self.ROW_HEIGHT
+            slot_tag = f"s{sr}"
+            rect = self.body_canvas.create_rectangle(
+                0, y0, self._total_width, y1,
+                fill=self.BG_EVEN, outline=self.BORDER, state="hidden", tags=(slot_tag,),
+            )
+            rt = []
+            for cx0, cx1 in self._col_x:
+                tid = self.body_canvas.create_text(
+                    (cx0 + cx1) // 2, y0 + self.ROW_HEIGHT // 2,
+                    text="", fill=self.FG_TEXT, font=self.FONT_BODY, state="hidden", tags=(slot_tag,),
+                )
+                rt.append(tid)
+            self._rects.append(rect)
+            self._texts.append(rt)
+            self._slot_visible.append(False)
+            self._slot_bg.append(self.BG_EVEN)
+            self._slot_row.append(-1)
+            self._slot_y.append(y0)
+            self._cell_txt.append([""] * n_cols)
+            self._cell_fg.append([self.FG_TEXT] * n_cols)
+            added = True
+        if added:
+            for vl in self._vlines:
+                self.body_canvas.tag_raise(vl)
+
+    def _schedule_render(self):
+        if self._render_job is None:
+            self._render_job = self.after_idle(self._render)
+
+    def _update_vscroll(self):
+        total = len(self._rows)
+        vis = self._visible_full_rows()
+        if total <= vis or total == 0:
+            self.vscroll.set(0.0, 1.0)
+            return
+        first = self._top_row / total
+        last = min(1.0, (self._top_row + vis) / total)
+        self.vscroll.set(first, last)
+
+    def _on_body_xscroll(self, first, last):
+        self.hscroll.set(first, last)
+        self.header_canvas.xview_moveto(first)
+
+    def _on_body_configure(self, event):
+        ch = max(event.height, self.ROW_HEIGHT)
+        if ch != self._last_body_h:
+            self._last_body_h = ch
+            self.body_canvas.configure(scrollregion=(0, 0, self._total_width, ch))
+        self._schedule_render()
+
+    def _on_header_click(self, event):
+        cx = self.header_canvas.canvasx(event.x)
+        for col, (cx0, cx1) in zip(self.columns, self._col_x):
+            if cx0 <= cx < cx1:
+                cmd = self._heading_commands.get(col)
+                if cmd:
+                    cmd()
+                break
+
+    def _on_body_click(self, event):
+        self.body_canvas.focus_set()
+        ri = self._top_row + int(event.y // self.ROW_HEIGHT)
+        if 0 <= ri < len(self._rows):
+            self._selected_iid = self._rows[ri][0]
+            self._render()
+
+    def _on_mousewheel(self, event):
+        if not event.delta:
+            return "break"
+        steps = int(-event.delta / 120)
+        if steps == 0:
+            steps = -1 if event.delta > 0 else 1
+        if event.state & 0x0001:  # Shift held -> horizontal scroll
+            self.xview("scroll", steps * 2, "units")
+        else:
+            self.yview("scroll", steps * 3, "units")
+        return "break"
+
+    def _move_selection(self, delta):
+        if not self._rows:
+            return "break"
+        if self._selected_iid in self._row_index:
+            cur = self._row_index[self._selected_iid]
+        else:
+            cur = self._top_row
+        self._select_index(cur + delta)
+        return "break"
+
+    def _select_index(self, index):
+        if not self._rows:
+            return
+        idx = max(0, min(len(self._rows) - 1, index))
+        self._selected_iid = self._rows[idx][0]
+        vis = self._visible_full_rows()
+        if idx < self._top_row:
+            self._top_row = idx
+        elif idx >= self._top_row + vis:
+            self._top_row = idx - vis + 1
+        self._render()
+
+    def yview(self, *args):
+        if not args:
+            return self.vscroll.get()
+        total = len(self._rows)
+        vis = self._visible_full_rows()
+        max_top = max(0, total - vis)
+        op = args[0]
+        if op == "moveto":
+            frac = float(args[1])
+            self._top_row = max(0, min(max_top, int(round(frac * total))))
+        elif op == "scroll":
+            count = int(args[1])
+            what = args[2] if len(args) > 2 else "units"
+            delta = count * vis if what == "pages" else count
+            self._top_row = max(0, min(max_top, self._top_row + delta))
+        self._update_vscroll()
+        self._schedule_render()
+
+    def yview_moveto(self, frac):
+        self.yview("moveto", frac)
+
+    def yview_scroll(self, count, what="units"):
+        self.yview("scroll", count, what)
+
+    def xview(self, *args):
+        if not args:
+            return self.body_canvas.xview()
+        self.header_canvas.xview(*args)
+        self.body_canvas.xview(*args)
+        self._schedule_render()
+
+    def xview_moveto(self, frac):
+        self.xview("moveto", frac)
+
+    def xview_scroll(self, count, what="units"):
+        self.xview("scroll", count, what)
+
+    def _render(self):
+        self._render_job = None
+        if not self.body_canvas.winfo_exists():
+            return
+        bh = self.body_canvas.winfo_height()
+        bw = self.body_canvas.winfo_width()
+        ch = bh if bh > 1 else 14 * self.ROW_HEIGHT
+        cw = bw if bw > 1 else 1000
+        vis_full = max(1, ch // self.ROW_HEIGHT)
+        vis_count = vis_full + 2
+        total = len(self._rows)
+        max_top = max(0, total - vis_full)
+        if self._top_row > max_top:
+            self._top_row = max_top
+        elif self._top_row < 0:
+            self._top_row = 0
+
+        self._ensure_pool(vis_count)
+        x_left = self.body_canvas.canvasx(0)
+        x_right = x_left + cw
+        vis_cols = [
+            ci for ci, (cx0, cx1) in enumerate(self._col_x)
+            if cx1 > x_left and cx0 < x_right
+        ]
+
+        selected_iid = self._selected_iid
+        owner_idx = self._owner_idx
+        tk_call = self._tk_call
+        w = self._body_w
+        end_row = min(total, self._top_row + vis_count)
+
+        kept = {}
+        free_slots = []
+        for sr, cur_ri in enumerate(self._slot_row):
+            if self._top_row <= cur_ri < end_row and cur_ri not in kept:
+                kept[cur_ri] = sr
+            else:
+                free_slots.append(sr)
+
+        for offset in range(end_row - self._top_row):
+            ri = self._top_row + offset
+            target_y = offset * self.ROW_HEIGHT
+            sr = kept.get(ri)
+            if sr is None:
+                sr = free_slots.pop()
+                self._slot_row[sr] = ri
+            if self._slot_y[sr] != target_y:
+                tk_call(w, "move", f"s{sr}", 0, target_y - self._slot_y[sr])
+                self._slot_y[sr] = target_y
+            if not self._slot_visible[sr]:
+                tk_call(w, "itemconfigure", f"s{sr}", "-state", "normal")
+                self._slot_visible[sr] = True
+
+            iid, values = self._rows[ri]
+            is_sel = iid == selected_iid
+            bg = self.BG_SELECT if is_sel else (self.BG_EVEN if ri % 2 == 0 else self.BG_ODD)
+            fg = self.FG_SELECT if is_sel else self.FG_TEXT
+            if bg != self._slot_bg[sr]:
+                tk_call(w, "itemconfigure", self._rects[sr], "-fill", bg)
+                self._slot_bg[sr] = bg
+
+            rt = self._texts[sr]
+            ct = self._cell_txt[sr]
+            cf = self._cell_fg[sr]
+            for ci in vis_cols:
+                raw = str(values[ci])
+                disp = _fit_display_text(raw) if ci == owner_idx else raw
+                txt_changed = disp != ct[ci]
+                fg_changed = fg != cf[ci]
+                if txt_changed and fg_changed:
+                    tk_call(w, "itemconfigure", rt[ci], "-text", disp, "-fill", fg)
+                    ct[ci] = disp
+                    cf[ci] = fg
+                elif txt_changed:
+                    tk_call(w, "itemconfigure", rt[ci], "-text", disp)
+                    ct[ci] = disp
+                elif fg_changed:
+                    tk_call(w, "itemconfigure", rt[ci], "-fill", fg)
+                    cf[ci] = fg
+
+        for sr in free_slots:
+            self._slot_row[sr] = -1
+            if self._slot_visible[sr]:
+                tk_call(w, "itemconfigure", f"s{sr}", "-state", "hidden")
+                self._slot_visible[sr] = False
+
+        used_h = (end_row - self._top_row) * self.ROW_HEIGHT
+        if used_h != self._last_vline_h:
+            self._last_vline_h = used_h
+            state = "normal" if used_h > 0 else "hidden"
+            for (_cx0, cx1), vl in zip(self._col_x, self._vlines):
+                tk_call(w, "coords", vl, cx1, 0, cx1, used_h)
+                tk_call(w, "itemconfigure", vl, "-state", state)
+
+        self._update_vscroll()
+
+    def set_rows(self, rows, *, reset_scroll=True):
+        self._rows = list(rows)
+        self._row_index = {iid: idx for idx, (iid, _vals) in enumerate(self._rows)}
+        self._slot_row = [-1] * len(self._rects)
+        if reset_scroll:
+            self._top_row = 0
+        if self._selected_iid not in self._row_index:
+            self._selected_iid = None
+        if self._render_job is not None:
+            try:
+                self.after_cancel(self._render_job)
+            except tk.TclError:
+                pass
+            self._render_job = None
+        self._render()
+
+    def clear(self, *, render=True):
+        self._rows = []
+        self._row_index = {}
+        self._slot_row = [-1] * len(self._rects)
+        self._top_row = 0
+        self._selected_iid = None
+        if self._render_job is not None:
+            try:
+                self.after_cancel(self._render_job)
+            except tk.TclError:
+                pass
+            self._render_job = None
+        if render:
+            self._render()
+
+    def get_children(self, _item=""):
+        return tuple(iid for iid, _vals in self._rows)
+
+    def set(self, iid, col):
+        return str(self._rows[self._row_index[iid]][1][self._col_index[col]])
+
+    def heading(self, col, option=None, **kw):
+        if option == "text" and not kw:
+            return self._heading_texts.get(col, "")
+        if "text" in kw:
+            self._heading_texts[col] = kw["text"]
+            self.header_canvas.itemconfigure(self._header_text_ids[col], text=kw["text"])
+        if "command" in kw:
+            self._heading_commands[col] = kw["command"]
+
+    def item(self, iid, option=None):
+        if option == "tags":
+            idx = self._row_index[iid]
+            return ("even",) if idx % 2 == 0 else ("odd",)
+        return {"tags": (("even",) if self._row_index[iid] % 2 == 0 else ("odd",))}
+
+    def selection(self):
+        return (self._selected_iid,) if self._selected_iid in self._row_index else ()
+
+    def selection_set(self, iid):
+        if iid in self._row_index:
+            self._selected_iid = iid
+            self._render()
+
+
 class GearList:
     COLUMNS = (
         "set", "gear", "rank", "level", "enhance", "main_stat", "main_val",
@@ -381,7 +826,7 @@ class GearList:
     WIDTHS = (
         62, 58, 52, 42, 42, 74, 58,
         46, 46, 40, 46, 46, 46, 48, 46, 46, 46, 46,
-        52, 130, 46, 42, 95,
+        52, 150, 46, 42, 95,
     )
     SUBSTAT_COLS = {
         "AttackPercent": "att_p",
@@ -396,6 +841,7 @@ class GearList:
         "EffectivenessPercent": "eff",
         "EffectResistancePercent": "res",
     }
+    SUBSTAT_IDX = {name: i for i, name in enumerate(SUBSTAT_COLS)}
     NUMERIC_COLS = frozenset((
         "level", "enhance", "main_val", "score", "id", *SUBSTAT_COLS.values(),
     ))
@@ -407,91 +853,20 @@ class GearList:
         self.frame = ttk.Frame(parent)
         self.summary = ttk.Label(self.frame)
         self.summary.pack(anchor="w", pady=(0, 4))
-        grid = ttk.Frame(self.frame)
-        grid.pack(fill="both", expand=True)
-        grid.rowconfigure(0, weight=1)
-        grid.columnconfigure(0, weight=1)
-        self._configure_table_style(parent)
-        self.table = ttk.Treeview(
-            grid, columns=self.COLUMNS, show="headings", height=14, selectmode="browse",
-            style="Gear.Treeview",
-        )
-        self.table.tag_configure("even", background="#fbf6ee")
-        self.table.tag_configure("odd", background="#eee4d4")
-        vscroll = ttk.Scrollbar(grid, orient="vertical", command=self.table.yview)
-        hscroll = ttk.Scrollbar(grid, orient="horizontal", command=self.table.xview)
-        self.table.configure(yscrollcommand=vscroll.set, xscrollcommand=hscroll.set)
-        self.table.grid(row=0, column=0, sticky="nsew")
-        vscroll.grid(row=0, column=1, sticky="ns")
-        hscroll.grid(row=1, column=0, sticky="ew")
-        for key, width in zip(self.COLUMNS, self.WIDTHS):
-            self.table.column(key, width=width, minwidth=36, anchor="center", stretch=False)
+        self.table = VirtualGearTable(self.frame, self.COLUMNS, self.WIDTHS)
+        self.table.pack(fill="both", expand=True)
         self._headings = {}
         self._sort_col = None
         self._sort_desc = False
-        self._row_cache = {}
-        self._row_parity = {}
         self.result = None
 
-    def _configure_table_style(self, parent):
-        style = ttk.Style(parent)
-        try:
-            style.layout("Gear.Treeview.Row", [
-                ("Treeheading.border", {"sticky": "nswe", "children": [
-                    ("Treeitem.row", {"sticky": "nswe"}),
-                ]}),
-            ])
-            style.configure(
-                "Gear.Treeview.Row",
-                bordercolor="#d2c0a8",
-                lightcolor="#d2c0a8",
-                darkcolor="#d2c0a8",
-                borderwidth=1,
-                relief="solid",
-            )
-        except tk.TclError:
-            pass
-        style.configure(
-            "Gear.Treeview",
-            rowheight=26,
-            background="#fbf6ee",
-            fieldbackground="#fbf6ee",
-            foreground="#2f261f",
-            bordercolor="#c9b69f",
-            borderwidth=1,
-            relief="solid",
-        )
-        style.map(
-            "Gear.Treeview",
-            background=[("selected", "#7a5c3e")],
-            foreground=[("selected", "#ffffff")],
-        )
-        style.configure(
-            "Gear.Treeview.Heading",
-            background="#e8dbc8",
-            foreground="#2f261f",
-            font=("맑은 고딕", 9, "bold"),
-            relief="solid",
-            borderwidth=1,
-            bordercolor="#c9b69f",
-            padding=(4, 5),
-        )
-
-    def _reapply_row_stripes(self):
-        for index, iid in enumerate(self.table.get_children("")):
-            tag = "even" if index % 2 == 0 else "odd"
-            if self._row_parity.get(iid) != tag:
-                self.table.item(iid, tags=(tag,))
-                self._row_parity[iid] = tag
-
-    def clear(self):
-        self.frame.pack_forget()
+    def clear(self, *, render=True):
+        if render:
+            self.frame.pack_forget()
         self.result = None
         self._sort_col = None
         self._sort_desc = False
-        self._row_cache.clear()
-        self._row_parity.clear()
-        self.table.delete(*self.table.get_children())
+        self.table.clear(render=render)
 
     def _update_heading_labels(self):
         for key, title in self._headings.items():
@@ -522,29 +897,26 @@ class GearList:
             self._sort_desc = col in self.DESC_FIRST_COLS
         is_numeric = col in self.NUMERIC_COLS
         col_idx = self.COLUMNS.index(col)
-        items = list(self.table.get_children(""))
         non_empty = []
         empty = []
-        for iid in items:
-            cached = self._row_cache.get(iid)
-            raw = cached[col_idx] if cached is not None else self.table.set(iid, col)
-            key = self._sort_key(raw, is_numeric)
+        for row in self.table._rows:
+            key = self._sort_key(row[1][col_idx], is_numeric)
             if key[0] == 1:
-                empty.append(iid)
+                empty.append(row)
             else:
-                non_empty.append((key[1], iid))
+                non_empty.append((key[1], row))
         non_empty.sort(key=lambda pair: pair[0], reverse=self._sort_desc)
-        for index, (_, iid) in enumerate(non_empty + [(None, i) for i in empty]):
-            self.table.move(iid, "", index)
-        self._reapply_row_stripes()
+        ordered = [pair[1] for pair in non_empty] + empty
+        self.table.set_rows(ordered, reset_scroll=True)
         self._update_heading_labels()
 
     def show(self, export, included):
-        self.clear()
+        self.clear(render=False)
         self.result = export, included
         heroes = export.get("heroes") or []
         counts = Counter(h.get("code", "") for h in heroes)
         lang = i18n.get_language()
+        is_en = lang == "en"
         owners = {}
         for h in heroes:
             code = h.get("code", "")
@@ -552,85 +924,97 @@ class GearList:
             display = hero_display_name(code, name, lang=lang) if code else name
             owners[str(h["id"])] = f"{display} (ID {h['id']})" if code and counts[code] > 1 else display
         headings = (
-            tr("세트", "Set"), tr("장비", "Slot"), tr("등급", "Rank"),
-            tr("레벨", "Lv"), tr("강화", "+"), tr("주옵션", "Main"), tr("수치", "Val"),
-            tr("공%", "Atk%"), tr("공", "Atk"), tr("속", "Spd"),
-            tr("치확", "CC"), tr("치피", "CD"),
-            tr("생%", "HP%"), tr("생", "HP"),
-            tr("방%", "Def%"), tr("방", "Def"),
-            tr("효적", "Eff"), tr("저항", "Res"),
-            tr("점수", "Score"), tr("장착 영웅", "Equipped"),
-            tr("창고", "Storage"), tr("잠금", "Lock"), tr("ID", "ID"),
+            ("Set", "Slot", "Rank", "Lv", "+", "Main", "Val",
+             "Atk%", "Atk", "Spd", "CC", "CD", "HP%", "HP", "Def%", "Def", "Eff", "Res",
+             "Score", "Equipped", "Storage", "Lock", "ID")
+            if is_en else
+            ("세트", "장비", "등급", "레벨", "강화", "주옵션", "수치",
+             "공%", "공", "속", "치확", "치피", "생%", "생", "방%", "방", "효적", "저항",
+             "점수", "장착 영웅", "창고", "잠금", "ID")
         )
         self._headings = dict(zip(self.COLUMNS, headings))
         self._update_heading_labels()
-        slots = {"Weapon": "무기", "Helmet": "투구", "Armor": "갑옷",
-                 "Necklace": "목걸이", "Ring": "반지", "Boots": "신발"}
-        ranks = {"Normal": "일반", "Good": "고급", "Rare": "희귀", "Heroic": "영웅", "Epic": "전설"}
-        stats = {"Attack": "공격력", "Defense": "방어력", "Health": "생명력", "Speed": "속도",
-                 "CriticalHitChance": "치명확률", "CriticalHitDamage": "치명피해",
-                 "EffectResistance": "효과저항", "Effectiveness": "효과적중"}
-        sets = {"Hit": "적중", "Attack": "공격", "Unity": "협공", "Counter": "반격",
-                "Destruction": "파멸", "Critical": "치명", "Immunity": "면역", "Health": "생명",
-                "Penetration": "관통", "Rage": "분노", "Resist": "저항", "Revenge": "복수",
-                "Injury": "상처", "Speed": "속도", "Lifesteal": "흡혈", "Protection": "수호",
-                "Torrent": "격류", "Defense": "방어", "Reversal": "역습", "Riposte": "응수",
-                "Pursuit": "추격", "Warfare": "개전", "Weakening": "쇠약", "Fervor": "광폭"}
-        sets.update(active_set_labels_ko())
+        slot_map = {} if is_en else {
+            "Weapon": "무기", "Helmet": "투구", "Armor": "갑옷",
+            "Necklace": "목걸이", "Ring": "반지", "Boots": "신발",
+        }
+        rank_map = {} if is_en else {
+            "Normal": "일반", "Good": "고급", "Rare": "희귀", "Heroic": "영웅", "Epic": "전설",
+        }
+        stat_map = {} if is_en else {
+            "Attack": "공격력", "Defense": "방어력", "Health": "생명력", "Speed": "속도",
+            "CriticalHitChance": "치명확률", "CriticalHitDamage": "치명피해",
+            "EffectResistance": "효과저항", "Effectiveness": "효과적중",
+        }
+        set_map = {} if is_en else {
+            "Hit": "적중", "Attack": "공격", "Unity": "협공", "Counter": "반격",
+            "Destruction": "파멸", "Critical": "치명", "Immunity": "면역", "Health": "생명",
+            "Penetration": "관통", "Rage": "분노", "Resist": "저항", "Revenge": "복수",
+            "Injury": "상처", "Speed": "속도", "Lifesteal": "흡혈", "Protection": "수호",
+            "Torrent": "격류", "Defense": "방어", "Reversal": "역습", "Riposte": "응수",
+            "Pursuit": "추격", "Warfare": "개전", "Weakening": "쇠약", "Fervor": "광폭",
+        }
+        if not is_en:
+            set_map.update(active_set_labels_ko())
+        storage_label = "Equipment storage" if is_en else "장비 보관함"
+        unequipped_label = "Unequipped" if is_en else "미착용"
+        unknown_prefix = "Unknown (ID " if is_en else "미확인 (ID "
+        substat_idx = self.SUBSTAT_IDX
         warehouse = 0
+        rows = []
         for index, item in enumerate(export["items"]):
             stored = item.get("storage", False)
             owner = str(item.get("ingameEquippedId", "undefined"))
             if stored:
                 warehouse += 1
-                state = tr("장비 보관함", "Equipment storage")
+                state = storage_label
             elif owner == "undefined":
-                state = tr("미착용", "Unequipped")
+                state = unequipped_label
             else:
-                state = owners.get(owner, tr("미확인", "Unknown") + f" (ID {owner})")
+                state = owners.get(owner) or (unknown_prefix + owner + ")")
             main = item["main"]
-            base_stat = main["type"].removesuffix("Percent")
-            suffix = "%" if base_stat != main["type"] else ""
-            main_label = tr(stats.get(base_stat, base_stat), base_stat) + suffix
-            main_value = f"{main['value']:g}{suffix}"
+            mtype = main["type"]
+            if mtype.endswith("Percent"):
+                base_stat = mtype[:-7]
+                main_label = (base_stat if is_en else stat_map.get(base_stat, base_stat)) + "%"
+                main_value = f"{main['value']:g}%"
+            else:
+                main_label = mtype if is_en else stat_map.get(mtype, mtype)
+                main_value = f"{main['value']:g}"
             slot = item["gear"]
             rank = item.get("rank", "")
             set_name = item["set"].removesuffix("Set")
-            sub_map = {col: "" for col in self.SUBSTAT_COLS.values()}
-            for sub in item.get("substats") or ():
-                col = self.SUBSTAT_COLS.get(sub.get("type"))
-                if col:
-                    val = sub.get("value", 0)
-                    sub_map[col] = f"{val:g}" + ("*" if sub.get("modified") else "")
+            subs = [""] * 11
+            sublist = item.get("substats")
+            if sublist:
+                for sub in sublist:
+                    idx = substat_idx.get(sub.get("type"))
+                    if idx is not None:
+                        val = sub.get("value", 0)
+                        subs[idx] = f"{val:g}*" if sub.get("modified") else f"{val:g}"
             score = ingame_equipment_score(item)
             locked = "🔒" if item.get("l") or item.get("locked") else ""
             values = (
-                tr(sets.get(set_name, set_name), set_name),
-                tr(slots.get(slot, slot), slot),
-                tr(ranks.get(rank, rank), rank),
+                set_name if is_en else set_map.get(set_name, set_name),
+                slot if is_en else slot_map.get(slot, slot),
+                rank if is_en else rank_map.get(rank, rank),
                 item.get("level", 0),
                 f"+{item.get('enhance', 0)}",
                 main_label,
                 main_value,
-                sub_map["att_p"], sub_map["att"], sub_map["spd"],
-                sub_map["cri"], sub_map["cdmg"],
-                sub_map["hp_p"], sub_map["hp"],
-                sub_map["def_p"], sub_map["def"],
-                sub_map["eff"], sub_map["res"],
+                *subs,
                 score,
                 state,
                 "☑" if stored else "☐",
                 locked,
                 item.get("id", ""),
             )
-            tag = "even" if index % 2 == 0 else "odd"
-            iid = self.table.insert("", "end", values=values, tags=(tag,))
-            self._row_cache[iid] = values
-            self._row_parity[iid] = tag
-        count = str(warehouse) if included else tr("미수집", "Not collected")
-        self.summary.configure(text=tr("보관함 ({}) · 창고 ({})", "Inventory ({}) · Storage ({})").format(
-            len(export["items"]) - warehouse, count))
+            rows.append((f"r{index}", values))
+        count = str(warehouse) if included else ("Not collected" if is_en else "미수집")
+        summary_fmt = "Inventory ({}) · Storage ({})" if is_en else "보관함 ({}) · 창고 ({})"
+        self.summary.configure(text=summary_fmt.format(len(export["items"]) - warehouse, count))
         self.frame.pack(fill="both", expand=True, pady=(12, 0))
+        self.table.set_rows(rows)
 
 
 class GearTab:
@@ -676,29 +1060,17 @@ class GearTab:
         folder.pack(side="right")
         self.load_btn = ttk.Button(bar, command=self.load_json)
         self.load_btn.pack(side="right", padx=(0, 6))
-        optimizer = ttk.Button(bar, command=self.open_optimizer)
-        optimizer.pack(side="left")
         self.labels.extend([
-            (optimizer, "최적 조합", "Optimizer"),
             (self.cancel, "취소", "Cancel"),
             (folder, "저장 폴더 열기", "Open gears folder"),
             (self.load_btn, "JSON 불러오기", "Load JSON"),
         ])
-        register = ttk.Button(bar, command=self.reset_device)
-        register.pack(side="right", padx=6)
-        self.labels.append((register, "기기 초기화", "Reset device"))
+        self.register_btn = ttk.Button(bar, command=self.reset_device)
+        self.register_btn.pack(side="right", padx=6)
+        self.labels.append((self.register_btn, "기기 초기화", "Reset device"))
         self.gear_list = GearList(self.panel)
         self.translate()
         self.idle()
-
-    def open_optimizer(self):
-        if self.thread:
-            return
-        if not self.gear_list.result:
-            self.load_json()
-        if self.gear_list.result:
-            from .optimizer_ui import open_window
-            open_window(self.panel, self.gear_list.result[0])
 
     def reset_device(self):
         if self.thread:
@@ -725,7 +1097,19 @@ class GearTab:
 
     def translate(self):
         if self.gear_list.result:
+            sort_col = self.gear_list._sort_col
+            sort_desc = self.gear_list._sort_desc
+            top_row = self.gear_list.table._top_row
+            sel = self.gear_list.table.selection()
             self.gear_list.show(*self.gear_list.result)
+            if sort_col:
+                self.gear_list._sort_col = sort_col
+                self.gear_list._sort_desc = not sort_desc
+                self.gear_list._sort_by(sort_col)
+            self.gear_list.table._top_row = top_row
+            if sel and sel[0] in self.gear_list.table._row_index:
+                self.gear_list.table._selected_iid = sel[0]
+            self.gear_list.table._render()
         self.title = tr("장비 관리", "Gear management")
         self.app.notebook.tab(self.panel, text=self.title)
         for widget, ko, en in self.labels:
@@ -775,6 +1159,7 @@ class GearTab:
         self.app.gear_active = self.thread = self.deadline = None
         self.source.configure(state="readonly")
         self.load_btn.configure(state="normal")
+        self.register_btn.configure(state="normal")
         self.cancel.configure(state="disabled")
         self.primary.configure(text=tr("장비 추출", "Export gear"), command=self.start, state="normal")
 
@@ -806,7 +1191,7 @@ class GearTab:
         self.cleanup_warning = False
         self.progress.configure(value=0)
         self.status.set(tr("수집 준비 중", "Preparing capture"))
-        for widget in (self.primary, self.source, self.load_btn):
+        for widget in (self.primary, self.source, self.load_btn, self.register_btn):
             widget.configure(state="disabled")
         self.cancel.configure(state="normal")
         self.app.gear_active = self

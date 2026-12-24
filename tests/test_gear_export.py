@@ -643,7 +643,7 @@ class ExportTests(unittest.TestCase):
         root.withdraw()
         self.addCleanup(root.destroy)
         tab = ge.GearTab(Mock(notebook=ge.ttk.Notebook(root), sessions=[]))
-        self.assertEqual(tab.gear_list.table.cget("style"), "Gear.Treeview")
+        self.assertIsInstance(tab.gear_list.table, ge.VirtualGearTable)
         self.assertNotIn("Gear.cellborder", ge.ttk.Style(root).element_names())
 
         doc = {
@@ -687,7 +687,6 @@ class ExportTests(unittest.TestCase):
                 tab.load_json()
             rows = tab.gear_list.table.get_children("")
             self.assertEqual(len(rows), 3)
-            self.assertEqual(set(tab.gear_list._row_cache), set(rows))
             self.assertIn("saved.json", tab.status.get())
             self.assertIn("3", tab.status.get())
             self.assertEqual(
@@ -706,10 +705,61 @@ class ExportTests(unittest.TestCase):
                 [("even",), ("odd",), ("even",)],
             )
 
-            # Clear empties caches
+            # Scroll & selection work cleanly
+            tab.gear_list.table.yview("moveto", 0.5)
+            tab.gear_list.table.xview("moveto", 0.5)
+            tab.gear_list.table.selection_set(sorted_rows[1])
+            self.assertEqual(tab.gear_list.table.selection(), (sorted_rows[1],))
+
+            # Clear empties rows
             tab.gear_list.clear()
-            self.assertEqual(tab.gear_list._row_cache, {})
-            self.assertEqual(tab.gear_list._row_parity, {})
+            self.assertEqual(tab.gear_list.table.get_children(""), ())
+
+            # Virtual pool stays capped even with 200 items
+            many = {
+                "heroes": [{"id": 7, "name": "Ras"}],
+                "items": [
+                    {"id": i, "gear": "Weapon", "set": "SpeedSet", "rank": "Epic", "level": 90,
+                     "enhance": 15, "ingameEquippedId": "7",
+                     "main": {"type": "Attack", "value": 525},
+                     "substats": [{"type": "Speed", "value": 4}]}
+                    for i in range(200)
+                ],
+            }
+            tab.gear_list.show(many, False)
+            self.assertEqual(len(tab.gear_list.table.get_children("")), 200)
+            self.assertLess(len(tab.gear_list.table._rects), 60)
+
+            # Ring-buffer wheel scrolling updates _top_row cleanly
+            tab.gear_list._sort_by("id")
+            tab.gear_list.table.yview("scroll", 3, "units")
+            tab.gear_list.table._render()
+            self.assertEqual(tab.gear_list.table._top_row, 3)
+            tab.gear_list.table.yview("scroll", -3, "units")
+            tab.gear_list.table._render()
+            self.assertEqual(tab.gear_list.table._top_row, 0)
+
+            # Language switch preserves sort column, direction, and scroll position
+            tab.gear_list.table.yview("moveto", 0.25)
+            tab.gear_list.table._render()
+            saved_top = tab.gear_list.table._top_row
+            saved_sort = (tab.gear_list._sort_col, tab.gear_list._sort_desc)
+            with patch.object(ge.i18n, "get_language", return_value="en"):
+                tab.translate()
+            self.assertEqual((tab.gear_list._sort_col, tab.gear_list._sort_desc), saved_sort)
+            self.assertEqual(tab.gear_list.table._top_row, saved_top)
+
+            # register_btn is disabled during active start() and re-enabled on idle()
+            with patch.object(ge, "busy", return_value=False), \
+                 patch.object(ge.threading, "Thread") as th:
+                tab.start()
+                th.return_value.start.assert_called_once()
+            self.assertTrue(tab.register_btn.instate(["disabled"]))
+            tab.idle()
+            self.assertTrue(tab.register_btn.instate(["!disabled"]))
+
+            # Unfinished optimizer button must not be exposed on GearTab
+            self.assertFalse(hasattr(tab, "open_optimizer"))
 
     def test_generalized_gear_resolution_and_op_fallback(self):
         from src.gear_catalog import GEAR
