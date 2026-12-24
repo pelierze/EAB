@@ -117,13 +117,54 @@ def join_segments(parts):
 def tcp_rows():
     api = c.windll.iphlpapi.GetExtendedTcpTable
     size = c.c_ulong()
-    api(None, c.byref(size), False, 2, 5, 0)
-    table = c.create_string_buffer(size.value)
-    if api(table, c.byref(size), False, 2, 5, 0):
-        return
-    for i in range(struct.unpack_from('<I', table)[0]):
-        base = 4+24*i
-        yield table[base:base+24]
+    for _ in range(4):
+        rc = api(None, c.byref(size), False, 2, 5, 0)
+        if rc not in (0, 122) or size.value < 4:
+            return
+        buf_size = size.value + 1024
+        size.value = buf_size
+        table = c.create_string_buffer(buf_size)
+        rc = api(table, c.byref(size), False, 2, 5, 0)
+        if rc == 0:
+            count = struct.unpack_from('<I', table)[0]
+            max_count = max(0, (size.value - 4) // 24)
+            for i in range(min(count, max_count)):
+                base = 4 + 24 * i
+                yield table[base:base + 24]
+            return
+        if rc != 122:
+            return
+
+
+def tcp6_listener_owners(port):
+    """Return owning PIDs of IPv6 TCP LISTEN sockets on the given local port."""
+    if os.name != "nt":
+        return set()
+    api = c.windll.iphlpapi.GetExtendedTcpTable
+    size = c.c_ulong()
+    owners = set()
+    for _ in range(4):
+        rc = api(None, c.byref(size), False, 23, 3, 0)
+        if rc not in (0, 122) or size.value < 4:
+            return owners
+        buf_size = size.value + 1024
+        size.value = buf_size
+        table = c.create_string_buffer(buf_size)
+        rc = api(table, c.byref(size), False, 23, 3, 0)
+        if rc == 0:
+            count = struct.unpack_from('<I', table)[0]
+            max_count = max(0, (size.value - 4) // 56)
+            for i in range(min(count, max_count)):
+                base = 4 + 56 * i
+                lport = struct.unpack_from('!H', table, base + 20)[0]
+                if lport == port:
+                    owner = struct.unpack_from('<I', table, base + 52)[0]
+                    if owner:
+                        owners.add(owner)
+            return owners
+        if rc != 122:
+            return owners
+    return owners
 
 
 def player_flows(pid):

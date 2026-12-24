@@ -61,23 +61,130 @@ def players():
     return [pid for pid, _ in player_entries()]
 
 
-def local_player(serial):
-    match = re.fullmatch(r"(emulator-|127\.0\.0\.1:|localhost:)([0-9]{1,5})", serial or "")
+_LOCAL_ADB_RE = re.compile(r"(emulator-|127\.0\.0\.1:|localhost:|\[::1\]:)([0-9]{1,5})", re.IGNORECASE)
+
+
+def parse_local_adb_port(serial):
+    match = _LOCAL_ADB_RE.fullmatch(serial or "")
     if not match:
         return None
-    port = int(match[2]) + int(match[1] == "emulator-")
-    owners = {struct.unpack_from("<I", row, 20)[0] for row in gear_pktmon.tcp_rows()
-              if struct.unpack_from("<I", row)[0] == 2 and struct.unpack_from("!H", row, 8)[0] == port}
-    return owners.pop() if len(owners) == 1 else None
+    port = int(match[2]) + int(match[1].lower() == "emulator-")
+    return port if 1 <= port <= 65535 else None
 
 
-def restart(controller, serial, pid):
-    if not serial or controller.device_id != serial or local_player(serial) != pid:
+def save_gear_error_log(event, details):
+    """Best-effort non-identifying diagnostic JSON under gears/diagnostics/."""
+    try:
+        folder = gear_dir() / "diagnostics"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / datetime.now().strftime("EAB-gear-error-%Y%m%d-%H%M%S-%f.json")
+        payload = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "event": event,
+            "details": details,
+        }
+        save_export(path, payload)
+        return path
+    except OSError:
+        return None
+
+
+def local_player_details(serial, running_pids=None):
+    port = parse_local_adb_port(serial)
+    if port is None:
+        return {
+            "serial": serial,
+            "port": None,
+            "ipv4_owners": [],
+            "ipv6_owners": [],
+            "matched_pid": None,
+            "match_source": "bad_serial",
+        }
+    v4_pids = {
+        struct.unpack_from("<I", row, 20)[0]
+        for row in gear_pktmon.tcp_rows()
+        if struct.unpack_from("<I", row)[0] == 2
+        and struct.unpack_from("!H", row, 8)[0] == port
+        and struct.unpack_from("<I", row, 20)[0]
+    }
+    v6_pids = {p for p in gear_pktmon.tcp6_listener_owners(port) if p}
+    all_pids = v4_pids | v6_pids
+
+    def _describe(pid_set):
+        return [
+            {"pid": p, "exe": gear_pktmon.process_exe_name(p)}
+            for p in sorted(pid_set)
+        ]
+
+    matched_pid = None
+    match_source = "no_owner"
+    if len(all_pids) == 1:
+        matched_pid = next(iter(all_pids))
+        match_source = "ipv4_ipv6_unique"
+    elif len(all_pids) > 1:
+        if running_pids is not None:
+            candidates = [p for p in all_pids if p in running_pids]
+        else:
+            candidates = [p for p in all_pids if gear_pktmon.process_exe_name(p) == "hd-player.exe"]
+        if len(candidates) == 1:
+            matched_pid = candidates[0]
+            match_source = "player_unique"
+        else:
+            match_source = "ambiguous"
+
+    return {
+        "serial": serial,
+        "port": port,
+        "ipv4_owners": _describe(v4_pids),
+        "ipv6_owners": _describe(v6_pids),
+        "matched_pid": matched_pid,
+        "match_source": match_source,
+    }
+
+
+def local_player(serial):
+    return local_player_details(serial)["matched_pid"]
+
+
+def restart(controller, serial, pid, *, allow_sole_fallback=False):
+    actual_pid = local_player(serial)
+    if not serial or controller.device_id != serial:
+        save_gear_error_log("restart_wrong_player", {
+            "serial": serial,
+            "controller_device_id": getattr(controller, "device_id", None),
+            "expected_pid": pid,
+            "actual_pid": actual_pid,
+        })
         raise RuntimeError("wrong player")
+    if actual_pid != pid:
+        if allow_sole_fallback:
+            bs_pids = [p for p, exe in player_entries() if exe == "hd-player.exe"]
+            if len(bs_pids) != 1 or bs_pids[0] != pid:
+                save_gear_error_log("restart_wrong_player", {
+                    "serial": serial,
+                    "controller_device_id": getattr(controller, "device_id", None),
+                    "expected_pid": pid,
+                    "actual_pid": actual_pid,
+                    "fallback_bs_pids": bs_pids,
+                })
+                raise RuntimeError("wrong player")
+        else:
+            save_gear_error_log("restart_wrong_player", {
+                "serial": serial,
+                "controller_device_id": getattr(controller, "device_id", None),
+                "expected_pid": pid,
+                "actual_pid": actual_pid,
+            })
+            raise RuntimeError("wrong player")
     proc = controller._run_adb(
         ["-s", serial, "shell", "am", "start", "-S", "-n",
          "com.stove.epic7.google/kr.supercreative.epic7.AppActivity"], timeout=12)
     if proc.returncode or b"Error" in (proc.stdout + proc.stderr):
+        save_gear_error_log("restart_adb_failed", {
+            "serial": serial,
+            "pid": pid,
+            "returncode": proc.returncode,
+        })
         raise RuntimeError("restart failed")
 
 
@@ -251,12 +358,33 @@ def collect(controller, options, stop, cancelled, post):
             return
         refresh_catalog()
         running = players()
+        fallback_used = False
         if automatic:
-            pid = local_player(serial)
+            details = local_player_details(serial, running_pids=running)
+            pid = details["matched_pid"]
             if pid not in running:
-                post("player", None)
-                return
+                running_info = [{"pid": p, "exe": gear_pktmon.process_exe_name(p)} for p in running]
+                bs_candidates = [item["pid"] for item in running_info if item["exe"] == "hd-player.exe"]
+                if details["port"] is not None and len(bs_candidates) == 1:
+                    pid = bs_candidates[0]
+                    fallback_used = True
+                    save_gear_error_log("adb_sole_player_fallback", {
+                        **details,
+                        "running": running_info,
+                        "fallback_pid": pid,
+                    })
+                else:
+                    save_gear_error_log("player_not_matched", {
+                        **details,
+                        "running": running_info,
+                        "automatic": True,
+                        "controller_device_id": getattr(controller, "device_id", None),
+                    })
+                    post("player", None)
+                    return
         elif len(running) > 1:
+            running_info = [{"pid": p, "exe": gear_pktmon.process_exe_name(p)} for p in running]
+            save_gear_error_log("player_multiple_manual", {"running": running_info, "automatic": False})
             post("player", None)
             return
         elif len(running) == 1:
@@ -268,7 +396,7 @@ def collect(controller, options, stop, cancelled, post):
         def ready(deadline):
             post("ready", deadline)
             if automatic:
-                restart(controller, serial, pid)
+                restart(controller, serial, pid, allow_sole_fallback=fallback_used)
 
         response = gear_pktmon.capture(pid, io.StringIO(), ready=ready, stop=stop,
                                        recording=lambda t: post("recording", t + gear_pktmon.RECORD_SECONDS))
@@ -309,6 +437,13 @@ def collect(controller, options, stop, cancelled, post):
         key = {"no game packets": "no_packets", "unverified flow": "unverified_flow",
                "no trace events": "no_events", "busy or unsupported locale": "busy", "check session state": "cleanup",
                "player not running": "player", "restart failed": "restart", "wrong player": "player"}.get(str(exc), "failure")
+        save_gear_error_log("collect_error", {
+            "error_key": key,
+            "exc_type": type(exc).__name__,
+            "exc_msg": str(exc)[:120],
+            "automatic": automatic,
+            "serial": serial,
+        })
         post(key, None)
     finally:
         post("done", None)
@@ -362,7 +497,7 @@ ERRORS = {
                "Could not connect to the decode server (gear.dpadpa.com). Check your internet and firewall settings."),
     "limit": ("요청 크기 또는 사용량 제한입니다. 잠시 후 다시 시도하세요.", "Size or rate limit reached. Try later."),
     "admin": ("관리자 권한이 필요합니다.", "Administrator privileges required."),
-    "player": ("블루스택 또는 STOVE PC 클라이언트를 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요.", "Run only one BlueStacks or STOVE PC client instance, or check its local ADB connection."),
+    "player": ("블루스택 또는 STOVE PC 클라이언트를 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요. (진단 로그: gears/diagnostics)", "Run only one BlueStacks or STOVE PC client instance, or check its local ADB connection. (Diagnostic log: gears/diagnostics)"),
     "busy": ("다른 수집 세션이 있거나 지원되지 않는 Windows 환경입니다.", "Another session is active or this Windows configuration is unsupported."),
     "login": ("로그인 응답이 없습니다. 수집 시작 후 게임을 다시 실행하세요.", "No login response. Restart the game after starting collection."),
     "storage": ("창고 응답을 확인하지 못했습니다. 창고를 열고 로딩이 끝난 뒤 수집을 종료하세요.", "Let equipment storage finish loading before ending collection."),

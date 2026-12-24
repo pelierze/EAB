@@ -41,6 +41,62 @@ class ExportTests(unittest.TestCase):
                 ge.restart(adb, adb.device_id, 124)
             adb._run_adb.assert_not_called()
 
+    def test_adb_local_player_ipv6_multi_owner_fallback_and_diag_log(self):
+        # 1) IPv6-only listener resolves correctly
+        with patch.object(ge.gear_pktmon, "tcp_rows", return_value=[]), \
+             patch.object(ge.gear_pktmon, "tcp6_listener_owners", return_value={456}), \
+             patch.object(ge.gear_pktmon, "process_exe_name", return_value="hd-player.exe"):
+            self.assertEqual(ge.local_player("127.0.0.1:5555"), 456)
+            self.assertEqual(ge.local_player("[::1]:5555"), 456)
+
+        # 2) Multiple listeners on port -> selects unique running BlueStacks PID
+        row_bs = struct.pack("<I", 2) + bytes(4) + struct.pack(">H", 5555) + bytes(10) + struct.pack("<I", 100)
+        row_other = struct.pack("<I", 2) + bytes(4) + struct.pack(">H", 5555) + bytes(10) + struct.pack("<I", 999)
+        with patch.object(ge.gear_pktmon, "tcp_rows", return_value=[row_bs, row_other]), \
+             patch.object(ge.gear_pktmon, "tcp6_listener_owners", return_value=set()), \
+             patch.object(ge.gear_pktmon, "process_exe_name", side_effect=lambda p: "hd-player.exe" if p == 100 else "adb.exe"):
+            details = ge.local_player_details("127.0.0.1:5555", running_pids=[100])
+            self.assertEqual(details["matched_pid"], 100)
+            self.assertEqual(details["match_source"], "player_unique")
+
+        # 3) Sole BlueStacks instance fallback + diagnostic log written when port owner is absent
+        cancel = threading.Event()
+        post = Mock()
+        with tempfile.TemporaryDirectory() as d, \
+             patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(),
+                            players=lambda: [777], gear_dir=lambda: Path(d) / "gears"), \
+             patch.object(ge.gear_pktmon, "tcp_rows", return_value=[]), \
+             patch.object(ge.gear_pktmon, "tcp6_listener_owners", return_value=set()), \
+             patch.object(ge.gear_pktmon, "process_exe_name", return_value="hd-player.exe"), \
+             patch.object(ge.gear_pktmon, "capture", side_effect=lambda *a, **kw: cancel.set()) as cap:
+            ge.collect(Mock(device_id="127.0.0.1:5555"), ("127.0.0.1:5555", True, None),
+                       threading.Event(), cancel, post)
+            self.assertEqual(cap.call_args.args[0], 777)
+            logs = list((Path(d) / "gears" / "diagnostics").glob("EAB-gear-error-*.json"))
+            self.assertEqual(len(logs), 1)
+            logged = json.loads(logs[0].read_text(encoding="utf-8"))
+            self.assertEqual(logged["event"], "adb_sole_player_fallback")
+            self.assertEqual(logged["details"]["fallback_pid"], 777)
+
+        # 4) Multiple BlueStacks instances without matching listener -> error + diagnostic log
+        post_err = Mock()
+        with tempfile.TemporaryDirectory() as d, \
+             patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(),
+                            players=lambda: [111, 222], gear_dir=lambda: Path(d) / "gears"), \
+             patch.object(ge.gear_pktmon, "tcp_rows", return_value=[]), \
+             patch.object(ge.gear_pktmon, "tcp6_listener_owners", return_value=set()), \
+             patch.object(ge.gear_pktmon, "process_exe_name", return_value="hd-player.exe"), \
+             patch.object(ge.gear_pktmon, "capture") as cap_err:
+            ge.collect(Mock(device_id="127.0.0.1:5555"), ("127.0.0.1:5555", True, None),
+                       threading.Event(), threading.Event(), post_err)
+            cap_err.assert_not_called()
+            self.assertEqual(post_err.call_args_list, [call("player", None), call("done", None)])
+            logs = list((Path(d) / "gears" / "diagnostics").glob("EAB-gear-error-*.json"))
+            self.assertEqual(len(logs), 1)
+            logged = json.loads(logs[0].read_text(encoding="utf-8"))
+            self.assertEqual(logged["event"], "player_not_matched")
+            self.assertEqual(len(logged["details"]["running"]), 2)
+
     def test_cancel_skips_upload(self):
         cancel = threading.Event()
         post = Mock()
