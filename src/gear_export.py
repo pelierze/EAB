@@ -40,8 +40,9 @@ def admin():
     return os.name == "nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
 
 
-STOVE_EXES = frozenset(("epicseven.exe", "epic7.exe"))
-PLAYER_EXES_LOWER = frozenset(("hd-player.exe", *STOVE_EXES))
+EMULATOR_EXES = gear_pktmon.EMULATOR_EXES
+STOVE_EXES = gear_pktmon.STOVE_EXES
+PLAYER_EXES_LOWER = gear_pktmon.PLAYER_EXES
 
 
 def player_entries():
@@ -125,7 +126,7 @@ def local_player_details(serial, running_pids=None):
         if running_pids is not None:
             candidates = [p for p in all_pids if p in running_pids]
         else:
-            candidates = [p for p in all_pids if gear_pktmon.process_exe_name(p) == "hd-player.exe"]
+            candidates = [p for p in all_pids if gear_pktmon.process_exe_name(p) in EMULATOR_EXES]
         if len(candidates) == 1:
             matched_pid = candidates[0]
             match_source = "player_unique"
@@ -158,7 +159,7 @@ def restart(controller, serial, pid, *, allow_sole_fallback=False):
         raise RuntimeError("wrong player")
     if actual_pid != pid:
         if allow_sole_fallback:
-            bs_pids = [p for p, exe in player_entries() if exe == "hd-player.exe"]
+            bs_pids = [p for p, exe in player_entries() if exe in EMULATOR_EXES]
             if len(bs_pids) != 1 or bs_pids[0] != pid:
                 save_gear_error_log("restart_wrong_player", {
                     "serial": serial,
@@ -364,7 +365,7 @@ def collect(controller, options, stop, cancelled, post):
             pid = details["matched_pid"]
             if pid not in running:
                 running_info = [{"pid": p, "exe": gear_pktmon.process_exe_name(p)} for p in running]
-                bs_candidates = [item["pid"] for item in running_info if item["exe"] == "hd-player.exe"]
+                bs_candidates = [item["pid"] for item in running_info if item["exe"] in EMULATOR_EXES]
                 if details["port"] is not None and len(bs_candidates) == 1:
                     pid = bs_candidates[0]
                     fallback_used = True

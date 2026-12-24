@@ -97,6 +97,25 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(logged["event"], "player_not_matched")
             self.assertEqual(len(logged["details"]["running"]), 2)
 
+        # 5) LDPlayer 9 (ld9boxheadless.exe) resolves cleanly in both player_entries and ADB collect
+        tasklist_ld = '"LD9BoxHeadless.exe","21024","Console","1","900,000 K"\r\n'.encode("ascii")
+        with patch.object(ge.subprocess, "run", return_value=Mock(stdout=tasklist_ld)):
+            self.assertEqual(ge.player_entries(), [(21024, "ld9boxheadless.exe")])
+            self.assertEqual(ge.players(), [21024])
+        row_ld = struct.pack("<I", 2) + bytes(4) + struct.pack(">H", 5555) + bytes(10) + struct.pack("<I", 21024)
+        cancel_ld = threading.Event()
+        post_ld = Mock()
+        with patch.multiple(ge, admin=lambda: True, credentials=Mock(), refresh_catalog=Mock(),
+                            players=lambda: [21024]), \
+             patch.object(ge.gear_pktmon, "tcp_rows", return_value=[row_ld]), \
+             patch.object(ge.gear_pktmon, "tcp6_listener_owners", return_value=set()), \
+             patch.object(ge.gear_pktmon, "process_exe_name", return_value="ld9boxheadless.exe"), \
+             patch.object(ge.gear_pktmon, "capture", side_effect=lambda *a, **kw: cancel_ld.set()) as cap_ld:
+            ge.collect(Mock(device_id="emulator-5554"), ("emulator-5554", True, None),
+                       threading.Event(), cancel_ld, post_ld)
+            self.assertEqual(cap_ld.call_args.args[0], 21024)
+            self.assertEqual(post_ld.call_args_list, [call("done", None)])
+
     def test_cancel_skips_upload(self):
         cancel = threading.Event()
         post = Mock()

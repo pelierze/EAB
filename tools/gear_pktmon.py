@@ -244,7 +244,18 @@ def stitch_boundary(verified_parts, boundary_parts):
     return bytes(cur)
 
 
-PLAYER_EXES = frozenset(("hd-player.exe", "epicseven.exe", "epic7.exe"))
+EMULATOR_EXES = frozenset((
+    "hd-player.exe",
+    "ld9boxheadless.exe",
+    "ldvboxheadless.exe",
+    "mumuvmmsvc.exe",
+    "mumuheadless.exe",
+    "nemuheadless.exe",
+    "noxvmhandle.exe",
+    "memuheadless.exe",
+))
+STOVE_EXES = frozenset(("epicseven.exe", "epic7.exe"))
+PLAYER_EXES = EMULATOR_EXES | STOVE_EXES
 
 
 def process_exe_name(pid):
