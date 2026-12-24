@@ -644,6 +644,7 @@ class ExportTests(unittest.TestCase):
         self.addCleanup(root.destroy)
         tab = ge.GearTab(Mock(notebook=ge.ttk.Notebook(root), sessions=[]))
         self.assertEqual(tab.gear_list.table.cget("style"), "Gear.Treeview")
+        self.assertNotIn("Gear.cellborder", ge.ttk.Style(root).element_names())
 
         doc = {
             "heroes": [{"id": 7, "name": "Ras"}],
@@ -686,6 +687,7 @@ class ExportTests(unittest.TestCase):
                 tab.load_json()
             rows = tab.gear_list.table.get_children("")
             self.assertEqual(len(rows), 3)
+            self.assertEqual(set(tab.gear_list._row_cache), set(rows))
             self.assertIn("saved.json", tab.status.get())
             self.assertIn("3", tab.status.get())
             self.assertEqual(
@@ -703,3 +705,82 @@ class ExportTests(unittest.TestCase):
                 [tab.gear_list.table.item(r, "tags") for r in sorted_rows],
                 [("even",), ("odd",), ("even",)],
             )
+
+            # Clear empties caches
+            tab.gear_list.clear()
+            self.assertEqual(tab.gear_list._row_cache, {})
+            self.assertEqual(tab.gear_list._row_parity, {})
+
+    def test_generalized_gear_resolution_and_op_fallback(self):
+        from src.gear_catalog import GEAR
+        from src.gear_format import _infer_slot_from_code, optimizer_export, resolve_gear, summarize_skipped
+
+        # 1) Slot inference matches 100% of static GEAR catalog codes.
+        for code, (slot, _level) in GEAR.items():
+            self.assertEqual(_infer_slot_from_code(code), slot, code)
+
+        # 2) All 29 previously skipped codes from data/test resolve with 0 skipped items.
+        sample_29 = [
+            ("ecg5w", "set_max_hp", "att", 88, ("weapon", 70)),
+            ("ecs28n", "set_max_hp", "max_hp_rate", 0.13, ("neck", 88)),
+            ("ecs28w", "set_speed", "att", 103, ("weapon", 88)),
+            ("eeu1a", "set_max_hp", "def", 57, ("armor", 80)),
+            ("eeu1b", "set_max_hp", "max_hp_rate", 0.12, ("boot", 80)),
+            ("eeu1w", "set_max_hp", "att", 95, ("weapon", 80)),
+            ("eeu2b", "set_cri_dmg", "att_rate", 0.12, ("boot", 80)),
+            ("eeu2h", "set_cri_dmg", "max_hp", 513, ("helm", 80)),
+            ("eeu2r", "set_cri_dmg", "att_rate", 0.12, ("ring", 80)),
+            ("eeu2w", "set_cri_dmg", "att", 95, ("weapon", 80)),
+            ("espb6b", "set_cri_dmg", "att_rate", 0.12, ("boot", 85)),
+            ("espb_cd6r2_u", "set_cri_dmg", "max_hp_rate", 0.13, ("ring", 90)),
+            ("espb_ct6a2", "set_counter", "def", 60, ("armor", 85)),
+            ("espd_pe6b", "set_penetrate", "speed", 8, ("boot", 85)),
+            ("espd_to6r", "set_torrent", "att_rate", 0.12, ("ring", 85)),
+            ("espq6n", "set_immune", "def_rate", 0.12, ("neck", 85)),
+            ("etu10a", "set_cri_dmg", "def", 52, ("armor", 70)),
+            ("etu10b", "set_cri_dmg", "att_rate", 0.1, ("boot", 70)),
+            ("etu9n", "set_cri_dmg", "cri_dmg", 0.11, ("neck", 70)),
+            ("eus5a", "set_vampire", "def", 52, ("armor", 71)),
+            ("eus6b", "set_vampire", "att_rate", 0.12, ("boot", 85)),
+            ("eus6n", "set_vampire", "att_rate", 0.12, ("neck", 85)),
+            ("eus6r", "set_vampire", "att_rate", 0.12, ("ring", 85)),
+            ("evu6a", "set_cri_dmg", "def", 57, ("armor", 80)),
+            ("evu6b", "set_max_hp", "speed", 8, ("boot", 80)),
+            ("evu6h", "set_cri_dmg", "max_hp", 513, ("helm", 80)),
+            ("evu6n", "set_max_hp", "max_hp_rate", 0.12, ("neck", 80)),
+            ("evu6r", "set_cri_dmg", "att_rate", 0.12, ("ring", 80)),
+            ("evu6w", "set_cri_dmg", "att", 95, ("weapon", 80)),
+        ]
+        doc = {
+            "units": [[{"code": "c1144", "id": 12, "g": 5, "z": 3}]],
+            "data": [
+                {"code": code, "id": idx, "g": 5, "f": f_set, "op": [[stat, base]]}
+                for idx, (code, f_set, stat, base, _exp) in enumerate(sample_29, start=1)
+            ],
+        }
+        exported = optimizer_export(doc)
+        self.assertEqual(len(exported["items"]), 29)
+        for item, (code, _f_set, _stat, _base, (exp_slot, exp_level)) in zip(exported["items"], sample_29):
+            self.assertEqual((item["type"], item["level"]), (exp_slot, exp_level), code)
+        self.assertEqual(summarize_skipped(doc)["skipped_items_total"], 0)
+
+        # 3) Unseen future codes resolve via op-aware fallback, while without ops ecs99w stays None.
+        self.assertIsNone(resolve_gear("ecs99w"))
+        self.assertEqual(resolve_gear("ecs99w", [["att", 103]]), ("weapon", 88))
+        self.assertEqual(resolve_gear("enew6r_u", [["att_rate", 0.13]]), ("ring", 90))
+        self.assertEqual(resolve_gear("eevent7h", [["max_hp", 513]]), ("helm", 80))
+        self.assertEqual(resolve_gear("eboss5a", [["def", 52]]), ("armor", 70))
+
+        # 4) Invalid slot/main-stat pair and invalid suffix are still rejected as unknown_code.
+        self.assertIsNone(resolve_gear("enew6w", [["speed", 8]]))
+        self.assertIsNone(resolve_gear("efuture_99x", [["att", 95]]))
+        bad_doc = {
+            "units": [[{"code": "c1144", "id": 12, "g": 5, "z": 3}]],
+            "data": [
+                {"code": "enew6w", "id": 1, "g": 5, "f": "set_speed", "op": [["speed", 8]]},
+                {"code": "efuture_99x", "id": 2, "g": 5, "f": "set_speed", "op": [["att", 95]]},
+            ],
+        }
+        skipped = summarize_skipped(bad_doc)
+        self.assertEqual(skipped["skipped_items_total"], 2)
+        self.assertEqual(skipped["by_reason"], {"unknown_code": 2})

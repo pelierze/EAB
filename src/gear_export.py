@@ -417,7 +417,7 @@ class GearList:
             style="Gear.Treeview",
         )
         self.table.tag_configure("even", background="#fbf6ee")
-        self.table.tag_configure("odd", background="#f2e9db")
+        self.table.tag_configure("odd", background="#eee4d4")
         vscroll = ttk.Scrollbar(grid, orient="vertical", command=self.table.yview)
         hscroll = ttk.Scrollbar(grid, orient="horizontal", command=self.table.xview)
         self.table.configure(yscrollcommand=vscroll.set, xscrollcommand=hscroll.set)
@@ -429,30 +429,26 @@ class GearList:
         self._headings = {}
         self._sort_col = None
         self._sort_desc = False
+        self._row_cache = {}
+        self._row_parity = {}
         self.result = None
 
     def _configure_table_style(self, parent):
         style = ttk.Style(parent)
-        top = parent.winfo_toplevel()
-        img = getattr(top, "_gear_cell_border_img", None)
-        if img is None:
-            img = tk.PhotoImage(master=top, width=4, height=4)
-            line_color = "#d2c0a8"
-            for x in range(4):
-                img.put(line_color, to=(x, 3))
-            for y in range(4):
-                img.put(line_color, to=(3, y))
-            top._gear_cell_border_img = img
         try:
-            if "Gear.cellborder" not in style.element_names():
-                style.element_create("Gear.cellborder", "image", img, border=(0, 0, 1, 1), sticky="nswe")
-            style.layout("Gear.Treeview.Cell", [
-                ("Gear.cellborder", {"sticky": "nswe", "children": [
-                    ("Treedata.padding", {"sticky": "nswe", "children": [
-                        ("Treeitem.text", {"sticky": "nswe"}),
-                    ]}),
+            style.layout("Gear.Treeview.Row", [
+                ("Treeheading.border", {"sticky": "nswe", "children": [
+                    ("Treeitem.row", {"sticky": "nswe"}),
                 ]}),
             ])
+            style.configure(
+                "Gear.Treeview.Row",
+                bordercolor="#d2c0a8",
+                lightcolor="#d2c0a8",
+                darkcolor="#d2c0a8",
+                borderwidth=1,
+                relief="solid",
+            )
         except tk.TclError:
             pass
         style.configure(
@@ -483,13 +479,18 @@ class GearList:
 
     def _reapply_row_stripes(self):
         for index, iid in enumerate(self.table.get_children("")):
-            self.table.item(iid, tags=("even" if index % 2 == 0 else "odd",))
+            tag = "even" if index % 2 == 0 else "odd"
+            if self._row_parity.get(iid) != tag:
+                self.table.item(iid, tags=(tag,))
+                self._row_parity[iid] = tag
 
     def clear(self):
         self.frame.pack_forget()
         self.result = None
         self._sort_col = None
         self._sort_desc = False
+        self._row_cache.clear()
+        self._row_parity.clear()
         self.table.delete(*self.table.get_children())
 
     def _update_heading_labels(self):
@@ -520,11 +521,13 @@ class GearList:
             self._sort_col = col
             self._sort_desc = col in self.DESC_FIRST_COLS
         is_numeric = col in self.NUMERIC_COLS
+        col_idx = self.COLUMNS.index(col)
         items = list(self.table.get_children(""))
         non_empty = []
         empty = []
         for iid in items:
-            raw = self.table.set(iid, col)
+            cached = self._row_cache.get(iid)
+            raw = cached[col_idx] if cached is not None else self.table.set(iid, col)
             key = self._sort_key(raw, is_numeric)
             if key[0] == 1:
                 empty.append(iid)
@@ -575,7 +578,7 @@ class GearList:
                 "Pursuit": "추격", "Warfare": "개전", "Weakening": "쇠약", "Fervor": "광폭"}
         sets.update(active_set_labels_ko())
         warehouse = 0
-        for item in export["items"]:
+        for index, item in enumerate(export["items"]):
             stored = item.get("storage", False)
             owner = str(item.get("ingameEquippedId", "undefined"))
             if stored:
@@ -601,7 +604,7 @@ class GearList:
                     sub_map[col] = f"{val:g}" + ("*" if sub.get("modified") else "")
             score = ingame_equipment_score(item)
             locked = "🔒" if item.get("l") or item.get("locked") else ""
-            self.table.insert("", "end", values=(
+            values = (
                 tr(sets.get(set_name, set_name), set_name),
                 tr(slots.get(slot, slot), slot),
                 tr(ranks.get(rank, rank), rank),
@@ -619,8 +622,11 @@ class GearList:
                 "☑" if stored else "☐",
                 locked,
                 item.get("id", ""),
-            ))
-        self._reapply_row_stripes()
+            )
+            tag = "even" if index % 2 == 0 else "odd"
+            iid = self.table.insert("", "end", values=values, tags=(tag,))
+            self._row_cache[iid] = values
+            self._row_parity[iid] = tag
         count = str(warehouse) if included else tr("미수집", "Not collected")
         self.summary.configure(text=tr("보관함 ({}) · 창고 ({})", "Inventory ({}) · Storage ({})").format(
             len(export["items"]) - warehouse, count))
@@ -670,7 +676,10 @@ class GearTab:
         folder.pack(side="right")
         self.load_btn = ttk.Button(bar, command=self.load_json)
         self.load_btn.pack(side="right", padx=(0, 6))
+        optimizer = ttk.Button(bar, command=self.open_optimizer)
+        optimizer.pack(side="left")
         self.labels.extend([
+            (optimizer, "최적 조합", "Optimizer"),
             (self.cancel, "취소", "Cancel"),
             (folder, "저장 폴더 열기", "Open gears folder"),
             (self.load_btn, "JSON 불러오기", "Load JSON"),
@@ -681,6 +690,15 @@ class GearTab:
         self.gear_list = GearList(self.panel)
         self.translate()
         self.idle()
+
+    def open_optimizer(self):
+        if self.thread:
+            return
+        if not self.gear_list.result:
+            self.load_json()
+        if self.gear_list.result:
+            from .optimizer_ui import open_window
+            open_window(self.panel, self.gear_list.result[0])
 
     def reset_device(self):
         if self.thread:

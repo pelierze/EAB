@@ -11,10 +11,26 @@ SLOT_LETTERS = {"w": "weapon", "h": "helm", "a": "armor", "n": "neck", "r": "rin
 GEAR_PATTERNS = (
     (re.compile(r"^e(?:c[bdgpqw]|d[bdgw])6([whanrb])(?:_craft)?(?:_chaos)?(_u)?$"),
      lambda m: (SLOT_LETTERS[m.group(1)], 90 if m.group(2) else 85)),
+    (re.compile(r"^e(?:c[bdgpqw]|d[bdgw])5([whanrb])(?:_craft)?(?:_chaos)?$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 70)),
+    (re.compile(r"^e(?:c[bdgpqw]|d[bdgw])4([whanrb])(?:_craft)?$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 55)),
+    (re.compile(r"^esp[a-z]+(?:_[a-z]+)?6([whanrb])\d*(?:_craft)?(?:_chaos)?(_u)?$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 90 if m.group(2) else 85)),
     (re.compile(r"^eal85([whanrb])(_u)?$"),
      lambda m: (SLOT_LETTERS[m.group(1)], 90 if m.group(2) else 85)),
     (re.compile(r"^(?:eah|ela|ees|ewc)\d+([whanrb])$"),
      lambda m: (SLOT_LETTERS[m.group(1)], 88)),
+    (re.compile(r"^eeu[12]([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 80)),
+    (re.compile(r"^evu6([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 80)),
+    (re.compile(r"^eus5([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 71)),
+    (re.compile(r"^eus6([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 85)),
+    (re.compile(r"^etu(?:9|10)([whanrb])$"),
+     lambda m: (SLOT_LETTERS[m.group(1)], 70)),
     (re.compile(r"^emp\d+_([whanrb])$"),
      lambda m: (SLOT_LETTERS[m.group(1)], 88)),
     (re.compile(r"^ecep_([whanrb])$"),
@@ -23,9 +39,136 @@ GEAR_PATTERNS = (
      lambda m: (SLOT_LETTERS[m.group(1)], 88)),
 )
 
+SLOT_ALLOWED_MAIN = {
+    "weapon": frozenset(("att",)),
+    "helm": frozenset(("max_hp",)),
+    "armor": frozenset(("def",)),
+    "neck": frozenset(("att", "att_rate", "def", "def_rate", "max_hp", "max_hp_rate", "cri", "cri_dmg")),
+    "ring": frozenset(("att", "att_rate", "def", "def_rate", "max_hp", "max_hp_rate", "acc", "res")),
+    "boot": frozenset(("att", "att_rate", "def", "def_rate", "max_hp", "max_hp_rate", "speed")),
+}
+_SUFFIX_RE = re.compile(r"(?:_(?:craft|chaos|u\d*))+$")
+_CONSTELLATION_SUFFIX_RE = re.compile(r"\d[whanrb]_[as]$")
+_SLOT_SUFFIX_RE = re.compile(r"[\d_]([whanrb])\d?$")
 
-def resolve_gear(code):
-    """Resolve slot and level from the dynamic overlay, static catalog, or verified family rules."""
+
+def _infer_slot_from_code(code):
+    if not isinstance(code, str) or not code.startswith("e") or len(code) < 3:
+        return None
+    s = _SUFFIX_RE.sub("", code)
+    if _CONSTELLATION_SUFFIX_RE.search(s):
+        s = s[:-2]
+    match = _SLOT_SUFFIX_RE.search(s)
+    return SLOT_LETTERS[match.group(1)] if match else None
+
+
+def _infer_level_from_main(code, stat, base):
+    reforged = isinstance(code, str) and code.endswith("_u")
+    if stat == "att":
+        if base >= 105:
+            return 90
+        if base >= 103:
+            return 88
+        if base >= 100:
+            return 85
+        if base >= 95:
+            return 80
+        if base >= 93:
+            return 75
+        if base >= 90:
+            return 71
+        if base >= 88:
+            return 70
+        if base >= 85:
+            return 67
+        return max(1, min(85, int(round(base * 85 / 100))))
+    if stat == "max_hp":
+        if base >= 567:
+            return 90
+        if base >= 553:
+            return 88
+        if base >= 540:
+            return 85
+        if base >= 513:
+            return 80
+        if base >= 499:
+            return 75
+        if base >= 486:
+            return 71
+        if base >= 472:
+            return 70
+        if base >= 459:
+            return 67
+        return max(1, min(85, int(round(base * 85 / 540))))
+    if stat == "def":
+        if base >= 62:
+            return 90 if reforged else 88
+        if base >= 60:
+            return 85
+        if base >= 57:
+            return 80
+        if base >= 55:
+            return 75
+        if base >= 52:
+            return 70
+        return max(1, min(85, int(round(base * 85 / 60))))
+    if stat in ("att_rate", "def_rate", "max_hp_rate", "acc", "res"):
+        if base >= 0.125:
+            return 90 if reforged else 88
+        if base >= 0.115:
+            return 85
+        if base >= 0.105:
+            return 71
+        if base >= 0.095:
+            return 70
+        if base >= 0.085:
+            return 57
+        return 55
+    if stat == "cri":
+        if base >= 0.115:
+            return 90 if reforged else 88
+        if base >= 0.105:
+            return 85
+        if base >= 0.095:
+            return 78
+        return 70
+    if stat == "cri_dmg":
+        if base >= 0.135:
+            return 90 if reforged else 88
+        if base >= 0.125:
+            return 85
+        if base >= 0.115:
+            return 78
+        return 70
+    if stat == "speed":
+        if base >= 9:
+            return 90 if reforged else 88
+        if base >= 8:
+            return 85
+        if base >= 7:
+            return 70
+        return 55
+    return None
+
+
+def _infer_gear_from_ops(code, ops):
+    slot = _infer_slot_from_code(code)
+    if slot is None or not ops or not isinstance(ops, (list, tuple)):
+        return None
+    main = ops[0]
+    if not isinstance(main, (list, tuple)) or len(main) < 2:
+        return None
+    stat, base = main[0], main[1]
+    if stat not in SLOT_ALLOWED_MAIN[slot]:
+        return None
+    if type(base) not in (int, float) or not math.isfinite(base) or base <= 0:
+        return None
+    level = _infer_level_from_main(code, stat, base)
+    return (slot, level) if level is not None else None
+
+
+def resolve_gear(code, ops=None):
+    """Resolve slot and level from overlay, static catalog, family rules, or main-stat fallback."""
     overlay = get_overlay()
     if code in overlay["gear"]:
         return overlay["gear"][code]
@@ -36,6 +179,8 @@ def resolve_gear(code):
             match = pattern.match(code)
             if match:
                 return resolver(match)
+    if ops is not None:
+        return _infer_gear_from_ops(code, ops)
     return None
 
 
@@ -150,7 +295,7 @@ def optimizer_export(doc):
         code = row["code"]
         grade = row["g"]
         ops = row["op"]
-        meta = resolve_gear(code)
+        meta = resolve_gear(code, ops)
         if (meta is None or row["f"] not in sets_map or grade not in range(1, 6)
                 or any(op[0] not in STATS for op in ops)):
             continue
@@ -194,7 +339,7 @@ def summarize_skipped(doc):
         grade = row["g"]
         ops = row["op"]
         reasons = []
-        if resolve_gear(code) is None:
+        if resolve_gear(code, ops) is None:
             reasons.append("unknown_code")
         if set_code not in sets_map:
             reasons.append("unknown_set")
