@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "v1.9.0-beta.3",
+    [string]$Version = "v1.9.0-beta.4",
     [string]$PythonExecutable = "python",
     [string]$ReleaseDirectory = "release",
     [switch]$SkipDependencyInstall,
