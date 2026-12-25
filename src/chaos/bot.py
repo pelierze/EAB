@@ -6,6 +6,8 @@ import threading
 import time
 from pathlib import Path
 
+import cv2
+
 from src.image_matcher import detect_clipped_black_edge
 from .debug import ExplorationEvidence
 from .observer import KnightObserver, RecruitmentObserver
@@ -13,6 +15,10 @@ from .errors import RecognitionPending
 from .pause import ResumeExploration
 
 logger = logging.getLogger(__name__)
+
+# Issue 41: STOVE draws the background across the full width, but scales
+# the centered 16:9 controls within the 706 visible rows.
+_STOVE_VIEW = (12, 7, 1256, 706)
 
 
 class _Stopped(Exception):
@@ -36,6 +42,7 @@ class PartyCostExceededError(RuntimeError):
 class KnightRecruitmentBot:
     def __init__(self, adb_controller, resource_root, runtime_dir, observer=None):
         self.adb = adb_controller
+        self._viewport = None
         self.observer = observer or KnightObserver(resource_root)
         self.stop_event = threading.Event()
         self.runtime_dir = Path(runtime_dir) / "exploration"
@@ -70,14 +77,36 @@ class KnightRecruitmentBot:
             finally:
                 control.acknowledged.clear()
 
+    def _prepare_screen(self, screen):
+        self.observer.validate_screen(screen)
+        self._check_clipped_edge(screen)
+        view = None
+        if (getattr(self.adb, "backend_name", None) == "Win32 (STOVE)"
+                and screen.shape[:2] == (720, 1280)
+                and not screen[:7].any() and not screen[-7:].any()
+                and screen[7].any() and screen[-8].any()):
+            view = _STOVE_VIEW
+        if view != self._viewport:
+            self._viewport = view
+            logger.info("자동 탐사: STOVE 화면 보정 %s", view or "해제")
+        if view is None:
+            return screen
+        x, y, w, h = view
+        return cv2.resize(screen[y:y+h, x:x+w], (1280, 720))
+
+    def _input_point(self, px, py):
+        if self._viewport is None:
+            return px, py
+        x, y, w, h = self._viewport
+        return x + round(px * w / 1280), y + round(py * h / 720)
+
     def _capture(self):
         self._check_stop()
         screen = self.adb.capture_frame()
         if screen is None:
             raise RuntimeError("화면 캡처 실패 — 이전 화면으로 입력하지 않습니다.")
         self._check_stop()
-        self.observer.validate_screen(screen)
-        self._check_clipped_edge(screen)
+        screen = self._prepare_screen(screen)
         self.last_screen = screen
         self._remember_evidence(screen)
         return screen
@@ -158,6 +187,7 @@ class KnightRecruitmentBot:
             raise RuntimeError("클릭 좌표가 화면 밖입니다.")
         self._record("before_input")
         self._check_stop()
+        px, py = self._input_point(px, py)
         if not self.adb.tap(px, py, delay=0):
             raise RuntimeError("ADB 입력 실패 — 중복 입력하지 않고 중지합니다.")
         self.stats["clicks"] += 1
@@ -524,6 +554,7 @@ class PartyRecruitmentBot(KnightRecruitmentBot):
         if reverse:
             start, end = end, start
         self._record("before_scroll")
+        start, end = self._input_point(*start), self._input_point(*end)
         if not self.adb.swipe(*start, *end, duration=config.get("duration_ms", 350), delay=0):
             raise RuntimeError("영웅 목록 스크롤 입력 실패 — 중지합니다.")
         logger.info("자동 탐사: %s 목록 %s 탐색", self.hero_name, "왼쪽" if reverse else "오른쪽")
