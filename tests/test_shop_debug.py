@@ -6,7 +6,10 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from src.secret_shop_bot import SecretShopBot
-from test_shop_purchase_observer import ReplayADB, ShopPurchaseFixtures, ROOT
+if __package__:
+    from .test_shop_purchase_observer import BUTTONS, ReplayADB, ShopPurchaseFixtures, ROOT
+else:
+    from test_shop_purchase_observer import BUTTONS, ReplayADB, ShopPurchaseFixtures, ROOT
 from src.shop_purchase_observer import PurchaseBaseline
 
 
@@ -30,7 +33,6 @@ class ShopDebugTests(ShopPurchaseFixtures, unittest.TestCase):
 
     def modal(self):
         from src.image_matcher import read_image
-        from test_shop_purchase_observer import BUTTONS
         screen = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.put(screen, read_image(BUTTONS / 'buy_button.png'), 600, 450)
         return screen

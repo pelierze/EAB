@@ -54,14 +54,15 @@ class UiErrorTranslationTests(unittest.TestCase):
     def test_update_failure_localizes_reason_and_recovery_hint(self):
         gui = MagicMock()
         with patch('src.runtime_diagnostics.diagnostic_logger'), \
-             patch('src.runtime_diagnostics.diagnostic_path', return_value=Path('updater.log')), \
+             patch('src.runtime_diagnostics._log_file', return_value=Path('logs/update/updater.log')), \
              patch('src.gui.messagebox.showerror') as show:
             SecretShopGUI._app_update_failed(gui, '파일 교체 프로그램 시작 시간이 초과되었습니다.')
         title, body = show.call_args.args
         self.assertEqual(title, 'Update Failed')
         self.assertIn('Timed out', body)
         self.assertIn('continue using the current version', body)
-        self.assertIn('updater.log', body)
+        self.assertIn('attach', body)
+        self.assertIn(str(Path('logs/update/updater.log')), body)
         self.assertNotRegex(body, '[가-힣]')
 
     def test_updater_progress_and_known_errors_are_localized(self):

@@ -224,8 +224,8 @@ _CATALOG: dict[str, dict[str, str]] = {
 
         "누적 파일 정리": "Clean up files",
         "진행 중인 작업이 끝난 뒤 다시 시도하세요.": "Try again when the current task finishes.",
-        "모든 세션의 탐사 기록, 미확인 이벤트, 오류 보고서, 이미지 테스트 및 이전 로그 파일을 삭제할까요? 현재 로그와 설정은 유지됩니다.":
-            "Delete exploration records, unknown events, error reports, image tests and old logs for all sessions? The current log and settings will be kept.",
+        "모든 세션의 탐사 기록, 미확인 이벤트, 오류 보고서, 이미지 테스트, 장비 진단 파일 및 이전 로그 파일을 삭제할까요? 현재 로그와 설정, 장비 추출 결과는 유지됩니다.":
+            "Delete exploration records, unknown events, error reports, image tests, gear diagnostics and old logs for all sessions? Current logs, settings and gear exports will be kept.",
         "파일 {count}개 정리 · {size:.1f} MB 확보 · 건너뛴 항목 {skipped}개":
             "Removed {count} files · Freed {size:.1f} MB · Skipped {skipped} items",
 
@@ -455,7 +455,9 @@ _CATALOG: dict[str, dict[str, str]] = {
         "{name} 실행 중 오류 발생:\n{error}": "An error occurred while running {name}:\n{error}",
         "{name} 펭귄 구매 중 오류 발생:\n{error}": "An error occurred while purchasing penguins in {name}:\n{error}",
         "자동 업데이트 프로그램이 없습니다. 이번 버전은 수동 설치해 주세요.": "The automatic updater is missing. Please install this version manually.",
-        "{error}\n\n현재 버전은 그대로 사용할 수 있습니다.\n진단 로그: {path}": "{error}\n\nYou can continue using the current version.\nDiagnostic log: {path}",
+        "{error}\n\n현재 버전은 그대로 사용할 수 있습니다.": "{error}\n\nYou can continue using the current version.",
+        "이슈에 아래 updater.log 파일을 첨부해 주세요.\n{path}": "Please attach this updater.log file to your issue.\n{path}",
+        "로그를 저장하지 못했습니다. 오류 화면을 캡처해 이슈에 첨부해 주세요.": "Could not save the log. Please attach a screenshot of this error to your issue.",
         "파일 교체 프로그램 시작 시간이 초과되었습니다.": "Timed out while starting the update worker.",
         "파일 교체 프로그램을 시작하지 못했습니다.": "Could not start the update worker.",
         "게임 창이 닫혔습니다. 창을 다시 검색하세요.": "The game window has closed. Please scan again.",

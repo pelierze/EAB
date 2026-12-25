@@ -21,6 +21,7 @@ import unicodedata
 
 from tools import gear_pktmon
 from . import i18n
+from .log_paths import log_root
 from .gear_access import RegistrationError, ensure_registered, post_gear
 from .gear_catalog_sync import refresh_catalog
 from .gear_format import (
@@ -74,9 +75,9 @@ def parse_local_adb_port(serial):
 
 
 def save_gear_error_log(event, details):
-    """Best-effort non-identifying diagnostic JSON under gears/diagnostics/."""
+    """Best-effort non-identifying diagnostic JSON under logs/gear/."""
     try:
-        folder = gear_dir() / "diagnostics"
+        folder = log_root(gear_dir().parent) / "gear"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / datetime.now().strftime("EAB-gear-error-%Y%m%d-%H%M%S-%f.json")
         payload = {
@@ -423,7 +424,7 @@ def collect(controller, options, stop, cancelled, post):
                 skipped = summarize_skipped(result)
                 if skipped["skipped_items_total"] or skipped["skipped_heroes_total"]:
                     try:
-                        diag_dir = folder / "diagnostics"
+                        diag_dir = log_root(folder.parent) / "gear"
                         diag_dir.mkdir(exist_ok=True)
                         save_export(diag_dir / f"{path.stem}-skipped.json", skipped)
                     except OSError:
@@ -498,7 +499,7 @@ ERRORS = {
                "Could not connect to the decode server (gear.dpadpa.com). Check your internet and firewall settings."),
     "limit": ("요청 크기 또는 사용량 제한입니다. 잠시 후 다시 시도하세요.", "Size or rate limit reached. Try later."),
     "admin": ("관리자 권한이 필요합니다.", "Administrator privileges required."),
-    "player": ("블루스택 또는 STOVE PC 클라이언트를 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요. (진단 로그: gears/diagnostics)", "Run only one BlueStacks or STOVE PC client instance, or check its local ADB connection. (Diagnostic log: gears/diagnostics)"),
+    "player": ("블루스택 또는 STOVE PC 클라이언트를 한 개만 실행하거나 해당 인스턴스의 로컬 ADB 연결을 확인하세요. (진단 로그: logs/gear)", "Run only one BlueStacks or STOVE PC client instance, or check its local ADB connection. (Diagnostic log: logs/gear)"),
     "busy": ("다른 수집 세션이 있거나 지원되지 않는 Windows 환경입니다.", "Another session is active or this Windows configuration is unsupported."),
     "login": ("로그인 응답이 없습니다. 수집 시작 후 게임을 다시 실행하세요.", "No login response. Restart the game after starting collection."),
     "storage": ("창고 응답을 확인하지 못했습니다. 창고를 열고 로딩이 끝난 뒤 수집을 종료하세요.", "Let equipment storage finish loading before ending collection."),

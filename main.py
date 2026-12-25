@@ -58,9 +58,6 @@ def main():
     import warnings
     warnings.filterwarnings("ignore")
     
-    # 로그 디렉토리 생성
-    log_dir = project_root / "logs"
-    log_dir.mkdir(exist_ok=True)
     
     # 업데이터가 시작 응답을 기다리는 동안에는 같은 프로세스와 권한을 유지한다.
     ready = None
@@ -90,6 +87,12 @@ def main():
                 sys.exit(0)
             else:
                 print("[경고] 관리자 권한 승인이 거부되었습니다. 일반 권한으로 계속 진행합니다.")
+
+    from src.log_paths import installation, log_root, migrate_logs
+    try:
+        migrate_logs(installation(), log_root())
+    except OSError:
+        startup_logger.exception('Legacy log migration deferred')
 
     # GUI 실행
     from src.gui import run_gui

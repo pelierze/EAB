@@ -97,9 +97,11 @@ else:
     )
     from . import i18n
 
-from src.log_retention import BotLogHandler, CleanupResult, cleanup_logs, trim_records
+from src.log_paths import MODULES, log_root
+from src.log_retention import BotLogHandler, ModuleLogHandler, CleanupResult, cleanup_logs, trim_records
 
 logger = logging.getLogger(__name__)
+LOG_MODE = contextvars.ContextVar("log_mode", default=None)
 LOG_SESSION = contextvars.ContextVar("log_session", default="App")
 SUPPORT_URL = "https://buymeacoffee.com/pelierze"
 GITHUB_URL = "https://github.com/pelierze/EAB"
@@ -160,16 +162,19 @@ def load_window_icon_image(image_path: Path):
 
 
 @contextmanager
-def log_session(session_name: str):
+def log_session(session_name: str, mode=None):
+    mode_token = LOG_MODE.set(mode)
     token = LOG_SESSION.set(session_name)
     try:
         yield
     finally:
         LOG_SESSION.reset(token)
+        LOG_MODE.reset(mode_token)
 
 
 class SessionContextFilter(logging.Filter):
     def filter(self, record):
+        record.mode = LOG_MODE.get()
         record.session_name = LOG_SESSION.get("App")
         return True
 
@@ -429,7 +434,8 @@ class SessionView:
         self.name = f"세션 {index}"
         self.session_id = f"session_{index}"
         self.root = parent
-        self.runtime_dir = Path("logs") / self.session_id
+        self.log_root = log_root()
+        self.runtime_dir = self.log_root / "image_test" / self.session_id
         self.adb_controller = None
         self.bot = None
         self.bot_thread = None
@@ -2799,10 +2805,13 @@ class SessionView:
         )
         self._start_bot()
 
+    def _module_dir(self, mode):
+        return self.log_root / MODULES[mode] / self.session_id if hasattr(self, 'log_root') else Path(self.runtime_dir)
+
     def _start_bot(self):
         if self._manual_cleanup_busy():
             return
-        with log_session(self.name):
+        with log_session(self.name, "shop"):
             if self.is_running or getattr(self, '_stove_resize_pending', False):
                 return
             if not self.adb_controller:
@@ -2859,7 +2868,7 @@ class SessionView:
 
             self.was_stopped_by_user = False
             debug_mode = self.debug_mode_var.get()
-            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            self._module_dir("shop").mkdir(parents=True, exist_ok=True)
             automation_settings = self._build_shop_automation_settings()
 
             if use_steps:
@@ -2869,7 +2878,7 @@ class SessionView:
                     thresholds=thresholds,
                     debug_mode=debug_mode,
                     automation_settings=automation_settings,
-                    runtime_dir=self.runtime_dir,
+                    runtime_dir=self._module_dir("shop"),
                 )
             else:
                 self.bot = SecretShopBot(
@@ -2877,7 +2886,7 @@ class SessionView:
                     thresholds=thresholds,
                     debug_mode=debug_mode,
                     automation_settings=automation_settings,
-                    runtime_dir=self.runtime_dir,
+                    runtime_dir=self._module_dir("shop"),
                 )
 
             self.is_running = True
@@ -2939,7 +2948,7 @@ class SessionView:
     def _start_event_bot(self):
         if self._manual_cleanup_busy():
             return
-        with log_session(self.name):
+        with log_session(self.name, "event"):
             if self.is_running or getattr(self, "_stove_resize_pending", False):
                 return
             if not self.adb_controller:
@@ -2980,7 +2989,7 @@ class SessionView:
 
             self.was_stopped_by_user = False
             self._save_session_settings()
-            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            self._module_dir("event").mkdir(parents=True, exist_ok=True)
             config = MinigameEventConfig(
                 event_id=base_cfg.event_id,
                 enabled=base_cfg.enabled,
@@ -3008,7 +3017,7 @@ class SessionView:
                 self.adb_controller,
                 config=config,
                 resource_dir=get_resource_root(),
-                runtime_dir=self.runtime_dir,
+                runtime_dir=self._module_dir("event"),
                 debug_mode=self.debug_mode_var.get(),
             )
             self.is_running = True
@@ -3031,7 +3040,7 @@ class SessionView:
     def _start_penguin_bot(self):
         if self._manual_cleanup_busy():
             return
-        with log_session(self.name):
+        with log_session(self.name, "penguin"):
             if self.is_running or getattr(self, '_stove_resize_pending', False):
                 return
             if not self.adb_controller:
@@ -3051,12 +3060,12 @@ class SessionView:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("구매 사이클 횟수는 1 이상의 정수여야 합니다."))
                 return
 
-            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            self._module_dir("penguin").mkdir(parents=True, exist_ok=True)
             self.bot = PenguinBot(
                 self.adb_controller,
                 cycle_count=cycle_count,
                 debug_mode=self.debug_mode_var.get(),
-                runtime_dir=self.runtime_dir,
+                runtime_dir=self._module_dir("penguin"),
             )
             self.is_running = True
             self.current_mode = "penguin"
@@ -3072,7 +3081,7 @@ class SessionView:
     def _start_chaos_bot(self):
         if self._manual_cleanup_busy():
             return
-        with log_session(self.name):
+        with log_session(self.name, "chaos"):
             if self.is_running or getattr(self, '_stove_resize_pending', False) or (self.bot_thread and self.bot_thread.is_alive()):
                 return
             if not self.adb_controller:
@@ -3105,7 +3114,7 @@ class SessionView:
                     messagebox.showerror(i18n.tr("자동 탐사"), i18n.tr("목표 완주 횟수는 1 이상의 정수여야 합니다."))
                     return
                 auto_fb = self.chaos_cost_fallback.get() if hasattr(self, "chaos_cost_fallback") else True
-                self.bot = ExplorationBot(self.adb_controller, get_resource_root(), self.runtime_dir, hero_ids=hero_ids,
+                self.bot = ExplorationBot(self.adb_controller, get_resource_root(), self._module_dir("chaos"), hero_ids=hero_ids,
                                           debug_mode=self.debug_mode_var.get(),
                                           rank_priority=rank_priority, target_clears=target_clears,
                                           event_mode="random",save_unknown_events=self.chaos_save_unknown.get(),
@@ -3126,7 +3135,7 @@ class SessionView:
             self.bot_thread.start()
 
     def _run_chaos_bot(self):
-        with log_session(self.name):
+        with log_session(self.name, "chaos"):
             self.root.after(500, self._update_running_state)
             try:
                 result = self.bot.run()
@@ -3182,13 +3191,13 @@ class SessionView:
             return
         try:
             return save_failure_report(
-                Path(self.runtime_dir).parent, get_resource_root() / 'logs' / 'bot.log',
+                getattr(self, 'log_root', Path(self.runtime_dir).parent), self._module_dir(self.current_mode) / 'bot.log',
                 result, self.bot, self.name, self.current_mode, self.adb_controller)
         except Exception:
             logger.exception('비정상 종료 보고서 준비 실패')
 
     def _run_bot(self, refresh_count, buy_count, natural_refresh=False):
-        with log_session(self.name):
+        with log_session(self.name, "shop"):
             has_error = False
             try:
                 self.root.after(500, self._update_running_state)
@@ -3220,7 +3229,7 @@ class SessionView:
 
 
     def _run_penguin_bot(self):
-        with log_session(self.name):
+        with log_session(self.name, "penguin"):
             has_error = False
             try:
                 self.root.after(500, self._update_running_state)
@@ -3248,7 +3257,7 @@ class SessionView:
 
 
     def _run_event_bot(self):
-        with log_session(self.name):
+        with log_session(self.name, "event"):
             has_error = False
             try:
                 self.root.after(500, self._update_running_state)
@@ -3306,7 +3315,7 @@ class SessionView:
             self.root.after(500, self._update_running_state)
 
     def _pause_bot(self):
-        with log_session(self.name):
+        with log_session(self.name, getattr(self, "current_mode", None)):
             if self.bot:
                 self.bot.set_user_action("pause")
                 if self.current_mode == 'chaos':
@@ -3318,7 +3327,7 @@ class SessionView:
                 self.resume_btn.config(state=tk.NORMAL)
 
     def _resume_bot(self):
-        with log_session(self.name):
+        with log_session(self.name, getattr(self, "current_mode", None)):
             if self.bot:
                 if self.current_mode == 'chaos':
                     if not self.bot.paused:
@@ -3333,7 +3342,7 @@ class SessionView:
                 self.resume_btn.config(state=tk.DISABLED)
 
     def _stop_bot(self):
-        with log_session(self.name):
+        with log_session(self.name, getattr(self, "current_mode", None)):
             if not self.is_running:
                 return
             self.was_stopped_by_user = True
@@ -3724,7 +3733,7 @@ class SessionView:
 
 
     def _test_image_matching(self):
-        with log_session(self.name):
+        with log_session(self.name, "image_test"):
             if not self.adb_controller:
                 messagebox.showerror(i18n.tr("오류"), i18n.tr("장치(ADB/STOVE)가 연결되지 않았습니다."))
                 return
@@ -3755,7 +3764,7 @@ class SessionView:
             self.image_test_thread.start()
 
     def _run_image_test(self, image_path):
-        with log_session(self.name):
+        with log_session(self.name, "image_test"):
             import cv2
 
             try:
@@ -4345,19 +4354,22 @@ class SecretShopGUI:
                 messagebox.showinfo(title, i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
             return
         if manual:
+            if self.__dict__.get("gear_active") is not None:
+                messagebox.showinfo(title, i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
+                return
             for session in self.sessions:
                 threads = (session.bot_thread, getattr(session, 'image_test_thread', None))
                 if session.is_running or any(t and t.is_alive() for t in threads) or self.update_in_progress:
                     messagebox.showinfo(title, i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
                     return
             if not messagebox.askyesno(title, i18n.tr(
-                    "모든 세션의 탐사 기록, 미확인 이벤트, 오류 보고서, 이미지 테스트 및 이전 로그 파일을 삭제할까요? 현재 로그와 설정은 유지됩니다."),
+                    "모든 세션의 탐사 기록, 미확인 이벤트, 오류 보고서, 이미지 테스트, 장비 진단 파일 및 이전 로그 파일을 삭제할까요? 현재 로그와 설정, 장비 추출 결과는 유지됩니다."),
                     default=messagebox.NO):
                 return
         self._cleanup_running = True
         for session in self.sessions:
             session._clearing_records = manual
-        root = get_resource_root() / 'logs'
+        root = log_root()
 
         def finish(result):
             self._cleanup_running = False
@@ -4387,18 +4399,27 @@ class SecretShopGUI:
         root_logger.setLevel(logging.INFO)
         for handler in root_logger.handlers[:]:
             root_logger.removeHandler(handler)
+            if isinstance(handler, (BotLogHandler, ModuleLogHandler)):
+                handler.close()
         root_logger.addFilter(SessionContextFilter())
 
         for session in self.sessions:
             if getattr(session, "_ui_initialized", True):
                 session.add_log_handler()
 
-        log_file = get_resource_root() / "logs" / "bot.log"
+        root = log_root()
+        log_file = root / "system" / "bot.log"
         log_file.parent.mkdir(exist_ok=True)
         file_handler = BotLogHandler(log_file)
         file_handler.addFilter(SessionContextFilter())
         file_handler.setFormatter(logging.Formatter("%(asctime)s - [%(session_name)s] - %(levelname)s - %(message)s"))
+        file_handler.addFilter(lambda record: not getattr(record, 'mode', None))
         root_logger.addHandler(file_handler)
+        modules = ModuleLogHandler(root, {s.name: s.session_id for s in self.sessions})
+        modules.addFilter(SessionContextFilter())
+        modules.setFormatter(file_handler.formatter)
+        root_logger.addHandler(modules)
+        logger.info("로그 폴더: %s", root)
         logger.info("앱 실행 시작 — 구동 앱 버전: v%s", APP_VERSION)
 
     def _default_macro_definition(self):
@@ -4484,7 +4505,10 @@ class SecretShopGUI:
         self._sync_release_sessions()
 
         for channel, result in (("릴리즈", stable), ("프리릴리즈", pre)):
-            if not result.failed:
+            if result.failed:
+                from .runtime_diagnostics import diagnostic_logger
+                diagnostic_logger('updater').warning('%s 확인 실패 (v%s)', channel, APP_VERSION)
+            else:
                 logger.info("%s 확인 완료: %s", channel, result.update.version if result.update else "새 버전 없음")
 
         target = stable.update or pre.update
@@ -4507,9 +4531,12 @@ class SecretShopGUI:
             except ValueError:
                 raise ValueError(i18n.tr('자동 업데이트 프로그램이 없습니다. 이번 버전은 수동 설치해 주세요.'))
         except ValueError as exc:
+            from .runtime_diagnostics import diagnostic_logger, update_failure_hint
+            update_logger = diagnostic_logger('updater')
+            update_logger.exception('Update preflight failed')
             if messagebox.askyesno(
                 i18n.tr('자동 업데이트 안내'),
-                i18n.tr('{error}\n\n다운로드 페이지를 여시겠습니까?', error=i18n.tr(str(exc))),
+                i18n.tr('{error}\n\n다운로드 페이지를 여시겠습니까?', error=i18n.tr(str(exc)) + '\n\n' + update_failure_hint(update_logger, i18n.tr)),
                 parent=self.root,
             ):
                 self._open_release_page(target_release)
@@ -4554,7 +4581,7 @@ class SecretShopGUI:
             self.root.after(0, lambda error=str(exc): self._app_update_failed(error))
 
     def _app_update_failed(self, error):
-        from .runtime_diagnostics import diagnostic_logger, diagnostic_path
+        from .runtime_diagnostics import diagnostic_logger, update_failure_hint
         update_logger = diagnostic_logger('updater')
         update_logger.error('GUI update failed: %s', error)
         self.update_in_progress = False
@@ -4563,8 +4590,8 @@ class SecretShopGUI:
         self.update_window.grab_release()
         self.update_window.destroy()
         messagebox.showerror(i18n.tr('업데이트 실패'),
-            i18n.tr('{error}\n\n현재 버전은 그대로 사용할 수 있습니다.\n진단 로그: {path}',
-                    error=i18n.tr(str(error)), path=diagnostic_path(update_logger)),
+            i18n.tr('{error}\n\n현재 버전은 그대로 사용할 수 있습니다.', error=i18n.tr(str(error)))
+            + '\n\n' + update_failure_hint(update_logger, i18n.tr),
             parent=self.root)
 
     def _app_update_downloaded(self, plan):

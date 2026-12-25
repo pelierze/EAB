@@ -101,7 +101,7 @@ class RetentionTests(unittest.TestCase):
         session = SimpleNamespace(is_running=True, bot_thread=None)
         app.sessions = [session]
         with patch('src.gui.messagebox') as dialog, patch('src.gui.threading.Thread') as thread, \
-                patch('src.gui.get_resource_root', return_value=self.root.parent):
+                patch('src.gui.log_root', return_value=self.root):
             app._cleanup_logs(manual=True)
             dialog.askyesno.assert_not_called()
             session.is_running = False
@@ -118,23 +118,25 @@ class RetentionTests(unittest.TestCase):
             self.assertFalse(app._cleanup_running)
 
     def test_rotation(self):
-        (self.root / 'bot.log').write_bytes(b'old\n' * 1400000 + b'last entry\n')
+        system = self.root / 'system'
+        system.mkdir()
+        (system / 'bot.log').write_bytes(b'old\n' * 1400000 + b'last entry\n')
         app = object.__new__(SecretShopGUI)
         app.sessions = []
         root_logger = logging.Logger('isolated')
-        with patch('src.gui.get_resource_root', return_value=self.root.parent), \
+        with patch('src.gui.log_root', return_value=self.root), \
                 patch('src.gui.logging.getLogger', return_value=root_logger):
             app._setup_logging()
         handler = root_logger.handlers[0]
         self.addCleanup(handler.close)
-        self.assertLessEqual((self.root / 'bot.log').stat().st_size, 5 * 1024**2)
-        self.assertTrue(any(b'last entry' in p.read_bytes() for p in self.root.glob('bot.log*')))
+        self.assertLessEqual((system / 'bot.log').stat().st_size, 5 * 1024**2)
+        self.assertTrue(any(b'last entry' in p.read_bytes() for p in system.glob('bot.log*')))
         self.assertEqual(handler.maxBytes, 5 * 1024**2)
         self.assertEqual(handler.backupCount, 3)
         handler.maxBytes = 128
         for _ in range(8):
             root_logger.info('x' * 90)
-        self.assertEqual(len(list(self.root.glob('bot.log*'))), 4)
+        self.assertEqual(len(list(system.glob('bot.log*'))), 4)
 
     def test_report_survives_log_rotation(self):
         (self.root / 'bot.log.1').write_bytes(b'previous action\n')

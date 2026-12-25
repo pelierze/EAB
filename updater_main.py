@@ -10,7 +10,7 @@ import time
 
 from src.app_identity import (SUPPORTED_APP_EXECUTABLES, UPDATE_MANAGED_FILES,
                               resolve_app_executable, resolve_updater_executable)
-from src.runtime_diagnostics import diagnostic_logger, diagnostic_path
+from src.runtime_diagnostics import close_diagnostic_logger, diagnostic_logger, update_failure_hint
 
 MANAGED = UPDATE_MANAGED_FILES
 
@@ -118,11 +118,16 @@ def apply_update(target, package, workspace, launcher=start_app, health=await_st
     logger.info('Applying update: target=%s; package=%s; workspace=%s', target, package, workspace)
     log_permissions(target, logger)
     try:
-        # Older builds wrote logs inside _internal. Preserve those too.
-        for name in ('logs', 'updates'):
-            old = target / '_internal' / name
-            if old.exists():
-                shutil.copytree(old, package / '_internal' / name, dirs_exist_ok=True)
+        # A legacy installation may still have logs if migration was interrupted.
+        # Keep leftovers outside the managed tree before retiring the backup.
+        old_logs = target / '_internal/logs'
+        if old_logs.exists():
+            legacy = target / 'logs/legacy' / workspace.name
+            legacy.parent.mkdir(parents=True, exist_ok=True)
+            old_logs.rename(legacy)
+        old = target / '_internal/updates'
+        if old.exists():
+            shutil.copytree(old, package / '_internal/updates', dirs_exist_ok=True)
         for name in MANAGED:
             old, new = target / name, package / name
             if old.exists():
@@ -175,9 +180,16 @@ def schedule_cleanup(workspace, target):
 
 
 def main():
-    logger = diagnostic_logger('updater')
-    logger.info('Updater started: executable=%s; arguments=%s', sys.executable, sys.argv[1:])
+    try:
+        return _run_update()
+    finally:
+        # Release the worker's file handle before returning to the caller.
+        close_diagnostic_logger('updater')
+
+
+def _run_update():
     if len(sys.argv) < 2 or not str(sys.argv[1]).strip():
+        logger = diagnostic_logger('updater')
         message = (
             '이 프로그램(EAB-Updater.exe)은 단독으로 실행하는 파일이 아닙니다.\n'
             'EAB.exe를 실행한 뒤 앱 내 [업데이트 후 재시작] 기능을 사용해 주세요.'
@@ -187,6 +199,7 @@ def main():
             ctypes.windll.user32.MessageBoxW(None, message, 'EAB 업데이터 안내', 0x40)
         return 1
     result = None
+    logger = None
     try:
         plan_path = Path(sys.argv[1]).resolve()
         workspace = plan_path.parent
@@ -199,10 +212,14 @@ def main():
         resolve_app_executable(target)
         if target.is_relative_to(workspace) or workspace.is_relative_to(target):
             raise ValueError('설치 및 임시 폴더가 겹칩니다.')
+        logger = diagnostic_logger('updater', install_root=target)
+        logger.info('Updater started: executable=%s; plan=%s', sys.executable, plan_path)
         wait_parent(int(plan['parent_pid']), workspace / 'worker-ready')
         pid = apply_update(target, package, workspace)
         result.write_text(json.dumps({'ok': True, 'pid': pid}), encoding='utf-8')
     except Exception as exc:
+        if logger is None:
+            logger = diagnostic_logger('updater')
         logger.exception('Updater failed')
         if result is not None:
             try:
@@ -210,8 +227,8 @@ def main():
             except OSError:
                 logger.exception('Could not write update result: %s', result)
         if os.name == 'nt':
-            ctypes.windll.user32.MessageBoxW(None, str(exc) + '\n\n기록: ' + str(result)
-                                           + '\n진단 로그: ' + diagnostic_path(logger), '업데이트 실패', 0x10)
+            ctypes.windll.user32.MessageBoxW(None, str(exc) + '\n\n' + update_failure_hint(logger),
+                                            '업데이트 실패', 0x10)
         return 1
     # Cleanup failure must never turn a healthy installation into a failed update.
     try:

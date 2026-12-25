@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -218,7 +219,8 @@ class TransactionTest(unittest.TestCase):
             self.assertFalse((self.target / 'SecretShopBot-E7.exe').exists())
             self.assertFalse((self.target / 'SecretShopBot-Updater.exe').exists())
             self.assertEqual((self.target / 'settings.json').read_text(), 'user')
-            self.assertEqual((self.target / '_internal/logs/old.log').read_text(), 'historic')
+            self.assertEqual((self.target / 'logs/legacy/work/old.log').read_text(), 'historic')
+            self.assertFalse((self.target / '_internal/logs').exists())
 
     def test_renamed_package_startup_failure_restores_legacy_names(self):
         self.rename_package()
@@ -276,7 +278,8 @@ class TransactionTest(unittest.TestCase):
         self.assertEqual((self.target / 'SecretShopBot-E7.exe').read_text(), 'new')
         for name in ('settings.json', 'logs/user.log', 'updates/cache.json'):
             self.assertEqual((self.target / name).read_text(), 'user')
-        self.assertEqual((self.target / '_internal/logs/old.log').read_text(), 'historic')
+        self.assertEqual((self.target / 'logs/legacy/work/old.log').read_text(), 'historic')
+        self.assertFalse((self.target / '_internal/logs').exists())
         self.assertFalse((self.target / '_internal/unused.png').exists())
         self.assertTrue((self.work / 'backup/_internal/unused.png').exists())
 
@@ -380,6 +383,31 @@ class CleanupTest(unittest.TestCase):
                 worker.terminate()
                 worker.wait(timeout=10)
 
+    def test_worker_failure_reports_installed_log_outside_staging(self):
+        (self.target / 'EAB.exe').touch()
+        plan = self.work / 'plan.json'
+        plan.write_text(json.dumps({'target': str(self.target),
+                                    'package': str(self.work / 'payload/package'),
+                                    'parent_pid': 123}))
+        logger = logging.Logger('worker')
+        try:
+            with patch.object(sys, 'argv', ['updater', str(plan)]), \
+                    patch('sys.frozen', True, create=True), \
+                    patch('sys.executable', str(self.work / 'updater.exe')), \
+                    patch('src.runtime_diagnostics.logging.getLogger', return_value=logger), \
+                    patch('updater_main.wait_parent'), \
+                    patch('updater_main.apply_update', side_effect=PermissionError('denied')), \
+                    patch('updater_main.ctypes.windll.user32.MessageBoxW') as box:
+                self.assertEqual(updater_main(), 1)
+            path = self.target / 'logs/update/updater.log'
+            self.assertIn('PermissionError', path.read_text(encoding='utf-8'))
+            self.assertFalse((self.work / 'logs/update').exists())
+            self.assertIn(str(path), box.call_args.args[1])
+            self.assertIn('첨부', box.call_args.args[1])
+        finally:
+            for handler in logger.handlers:
+                handler.close()
+
     def test_cleanup_dispatch_failure_keeps_update_successful(self):
         (self.target / 'SecretShopBot-E7.exe').write_bytes(b'new')
         plan = self.work / 'plan.json'
@@ -387,6 +415,7 @@ class CleanupTest(unittest.TestCase):
                                    'package': str(self.work / 'payload/package'),
                                    'parent_pid': 123}))
         with patch.object(sys, 'argv', ['updater', str(plan)]), \
+                patch('src.runtime_diagnostics.logging.getLogger', return_value=logging.Logger('worker')), \
                 patch('updater_main.wait_parent'), \
                 patch('updater_main.apply_update', return_value=456), \
                 patch('updater_main.schedule_cleanup', side_effect=OSError('unavailable')):
@@ -394,6 +423,8 @@ class CleanupTest(unittest.TestCase):
         result = json.loads((self.work / 'result.json').read_text())
         self.assertTrue(result['ok'])
         self.assertIn('cleanup_error', result)
+        self.assertIn('cleanup could not be started',
+                      (self.target / 'logs/update/updater.log').read_text(encoding='utf-8'))
         self.assertTrue((self.work / 'backup/old.exe').exists())
 
     def test_direct_launch_without_plan_shows_guidance_message_box(self):

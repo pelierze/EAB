@@ -139,13 +139,12 @@ Secret Shop reports may also include before-and-after images for the last two sc
 
 ### Startup and update errors
 
-Paste this path into the Windows File Explorer address bar:
+Open `logs` next to `EAB.exe`. If the installation folder is read-only, check `%LOCALAPPDATA%\EAB\logs`, then `%TEMP%\EAB\logs`.
 
-```text
-%LOCALAPPDATA%\SecretShopBot-E7\logs
-```
-
-Check **`startup.log`** and **`updater.log`**. The folder retains the old application name for compatibility.
+- For an update failure, attach `update/updater.log` from the location shown in the error dialog. For startup errors, check `system/startup.log`.
+- Automation logs are grouped by feature and session, for example `exploration/session_1/bot.log`. Gear diagnostics are in `gear`. Exported equipment stays in the separate `gears` folder.
+- On launch, EAB moves old installation logs where possible. Older per-user diagnostics are copied to `legacy` and the originals are preserved.
+- If updating from v1.9.0 or earlier fails, check `%LOCALAPPDATA%\SecretShopBot-E7\logs` or `%TEMP%\SecretShopBot-E7\logs`.
 
 If Windows blocks the executable before it starts, no new startup log may be created. Include the error screen and relevant antivirus protection history in your report. Review screenshots and logs for personal information before attaching them.
 

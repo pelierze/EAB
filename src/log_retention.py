@@ -9,6 +9,8 @@ import tempfile
 import threading
 import time
 
+from .log_paths import MODULES, GEAR_DIAGNOSTIC
+
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 HISTORY_SECONDS = 180
@@ -68,6 +70,38 @@ class BotLogHandler(RotatingFileHandler):
         finally:
             if temporary:
                 temporary.unlink(missing_ok=True)
+
+
+class ModuleLogHandler(logging.Handler):
+    """Open one rotating file on first use of each module/session pair."""
+
+    def __init__(self, root, sessions):
+        super().__init__()
+        self.root = root
+        self.sessions = sessions
+        self.files = {}
+
+    def emit(self, record):
+        module = MODULES.get(record.mode)
+        session = self.sessions.get(record.session_name)
+        if not module or not session:
+            return
+        folder = self.root / module / session
+        try:
+            if folder not in self.files:
+                folder.mkdir(parents=True, exist_ok=True)
+                handler = BotLogHandler(folder / 'bot.log')
+                handler.setFormatter(self.formatter)
+                self.files[folder] = handler
+            self.files[folder].handle(record)
+        except OSError:
+            self.handleError(record)
+
+    def close(self):
+        for handler in self.files.values():
+            handler.close()
+        self.files.clear()
+        super().close()
 
 
 def _ordinary(path, directory=True):
@@ -153,6 +187,19 @@ def trim_records(parent, kind):
             logger.info('일부 진단 기록 정리 보류 (%s): %d', kind, result.skipped)
 
 
+def _clean_session(path, result, clear, cutoff):
+    if not re.fullmatch(r'session_\d+', path.name) or not _ordinary(path):
+        return
+    if clear:
+        _remove_record(path / 'exploration', 'exploration', result)
+        for file in _entries(path, result):
+            if re.fullmatch(r'bot\.log\.[123]', file.name):
+                _remove_file(file, result)
+    _prune(path, 'exploration', result, clear, cutoff)
+    _prune(path, 'image_test', result, clear, cutoff)
+    _prune(path / 'unknown_events', 'unknown_events', result, clear, cutoff)
+
+
 def cleanup_logs(root, *, clear=False):
     """Prune old records or clear saved diagnostics on explicit confirmation."""
     result = CleanupResult()
@@ -167,13 +214,22 @@ def cleanup_logs(root, *, clear=False):
             for path in _entries(root, result):
                 if clear and re.fullmatch(r'bot\.log\.[123]', path.name):
                     _remove_file(path, result)
-                if not re.fullmatch(r'session_\d+', path.name) or not _ordinary(path):
-                    continue
-                if clear:
-                    _remove_record(path / 'exploration', 'exploration', result)
-                _prune(path, 'exploration', result, clear, cutoff)
-                _prune(path, 'image_test', result, clear, cutoff)
-                _prune(path / 'unknown_events', 'unknown_events', result, clear, cutoff)
+                if path.name in MODULES.values():
+                    for session in _entries(path, result):
+                        _clean_session(session, result, clear, cutoff)
+                elif clear and path.name in ('system', 'update'):
+                    for file in _entries(path, result):
+                        if re.fullmatch(r'(?:bot|startup|launcher|updater)\.log\.[123]', file.name):
+                            _remove_file(file, result)
+                elif path.name == 'gear':
+                    records = sorted((file for file in _entries(path, result)
+                                      if GEAR_DIAGNOSTIC.fullmatch(file.name) and _ordinary(file, False)
+                                      and file.stat().st_mtime_ns < cutoff),
+                                     key=lambda file: file.stat().st_mtime_ns, reverse=True)
+                    for file in records[0 if clear else 30:]:
+                        _remove_file(file, result)
+                else:
+                    _clean_session(path, result, clear, cutoff)
         except OSError:
             result.skipped += 1
     return result

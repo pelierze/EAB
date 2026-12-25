@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         ## 오류 보고서 첨부 안내
+        업데이트에 실패했다면 오류창에 표시된 `updater.log`를 첨부해 주세요. v1.9.1부터 기본 위치는 `EAB.exe` 옆의 `logs/update/updater.log`입니다. 실행 오류는 `logs/system/startup.log`를 확인해 주세요.
+
         자동화가 오류로 중지되면 앱 로그에 **비정상 종료 보고서 저장 위치**가 표시됩니다.
 
         해당 위치의 `logs/report/날짜_시간_세션` **보고서 폴더 하나를 통째로 ZIP으로 압축해서 아래에 첨부해 주세요.** Windows에서 해당 폴더를 마우스 오른쪽 버튼으로 클릭한 뒤 ZIP 압축 메뉴를 선택하면 됩니다.
@@ -17,6 +19,8 @@ body:
         첨부 전에 로그와 화면에 계정 정보 등 개인정보가 포함되어 있는지 확인해 주세요. 한국어 또는 영어로 작성하셔도 됩니다.
 
         ## How to attach an error report
+        For update failures, attach the `updater.log` shown in the error dialog. Starting with v1.9.1, look under `logs/update` next to `EAB.exe`. For startup errors, check `logs/system/startup.log`.
+
         When automation stops because of an error, the app's log panel shows the **error report location**.
 
         **Compress the entire report folder for that run under `logs/report` into a ZIP and attach it below.** On Windows, right-click the folder and choose the ZIP compression option.
@@ -49,12 +53,12 @@ body:
   - type: textarea
     id: report
     attributes:
-      label: 보고서 폴더 ZIP 첨부 / Error report ZIP
+      label: 오류 보고서 ZIP 또는 진단 로그 / Report ZIP or diagnostic log
       description: |
-        보고서 폴더 전체를 압축한 ZIP을 이 입력칸에 끌어다 놓거나 파일 첨부 기능으로 올려 주세요. 보고서가 없다면 이유를 적어 주세요.
-        Drag and drop the ZIP of the entire report folder into this field, or use the file attachment option. If no report is available, explain why.
+        업데이트와 실행 오류는 해당 진단 로그를 첨부하세요. 자동화 오류는 보고서 폴더 전체를 압축한 ZIP을 이 입력칸에 끌어다 놓거나 파일 첨부 기능으로 올려 주세요. 보고서가 없다면 이유를 적어 주세요.
+        Attach the diagnostic log for update or startup errors. For automation errors, drag and drop the ZIP of the entire report folder into this field, or use the file attachment option. If no report is available, explain why.
       placeholder: |
-        ZIP 파일을 첨부해 주세요. bot.log 파일 하나가 아니라 오류 발생 시 생성된 보고서 폴더 전체가 필요합니다.
-        Attach the ZIP of the entire report folder created for the error, rather than just bot.log.
+        업데이트 오류는 updater.log, 실행 오류는 startup.log, 자동화 오류는 보고서 ZIP을 첨부해 주세요.
+        Attach updater.log, startup.log or the automation report ZIP.
     validations:
       required: true

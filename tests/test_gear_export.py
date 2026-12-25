@@ -72,7 +72,7 @@ class ExportTests(unittest.TestCase):
             ge.collect(Mock(device_id="127.0.0.1:5555"), ("127.0.0.1:5555", True, None),
                        threading.Event(), cancel, post)
             self.assertEqual(cap.call_args.args[0], 777)
-            logs = list((Path(d) / "gears" / "diagnostics").glob("EAB-gear-error-*.json"))
+            logs = list((Path(d) / "logs" / "gear").glob("EAB-gear-error-*.json"))
             self.assertEqual(len(logs), 1)
             logged = json.loads(logs[0].read_text(encoding="utf-8"))
             self.assertEqual(logged["event"], "adb_sole_player_fallback")
@@ -91,7 +91,7 @@ class ExportTests(unittest.TestCase):
                        threading.Event(), threading.Event(), post_err)
             cap_err.assert_not_called()
             self.assertEqual(post_err.call_args_list, [call("player", None), call("done", None)])
-            logs = list((Path(d) / "gears" / "diagnostics").glob("EAB-gear-error-*.json"))
+            logs = list((Path(d) / "logs" / "gear").glob("EAB-gear-error-*.json"))
             self.assertEqual(len(logs), 1)
             logged = json.loads(logs[0].read_text(encoding="utf-8"))
             self.assertEqual(logged["event"], "player_not_matched")
@@ -248,7 +248,7 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(item["main"]["value"], 475)
                 self.assertEqual(item["ingameEquippedId"], "12")
                 self.assertEqual(item["substats"][0]["value"], 12)
-                self.assertFalse((Path(d)/"gears"/"diagnostics").exists())
+                self.assertFalse((Path(d)/"logs"/"gear").exists())
 
     def test_skipped_diagnostics_summary(self):
         result = dict(
@@ -297,7 +297,7 @@ class ExportTests(unittest.TestCase):
             panel.show(main_doc, True)
             owners = [panel.table.set(row, "owner") for row in panel.table.get_children()]
             self.assertIn("c9999_new (ID 888777)", owners)
-            diag_path = Path(d)/"gears"/"diagnostics"/f"{main_path.stem}-skipped.json"
+            diag_path = Path(d)/"logs"/"gear"/f"{main_path.stem}-skipped.json"
             self.assertTrue(diag_path.is_file())
             diag_text = diag_path.read_text(encoding="utf-8")
             for secret_id in ("999111", "999222", "999333", "888777", "888778", "777666", "777667", "100001"):
@@ -324,7 +324,7 @@ class ExportTests(unittest.TestCase):
                 gear_dir=lambda: Path(d)/"gears", export_data=Mock(return_value=guardian_only)), patch.object(
                 ge.gear_pktmon, "capture", return_value=Mock(timed_out=False, excluded_unverified=False)):
             ge.collect(None, (None, False, None), threading.Event(), threading.Event(), post2)
-            self.assertFalse((Path(d)/"gears"/"diagnostics").exists())
+            self.assertFalse((Path(d)/"logs"/"gear").exists())
             result_payload2 = next(c.args[1] for c in post2.call_args_list if c.args[0] == "result")
             self.assertEqual(result_payload2[3], 0)
 

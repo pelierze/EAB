@@ -63,7 +63,7 @@ class ChaosSessionLifecycleTest(unittest.TestCase):
         view.name = "test"
         view.is_running = False
         view.bot_thread = None
-        view.adb_controller = Mock()
+        view.adb_controller = Mock(capture_backend=None)
         view.runtime_dir = "mock_runtime"
         view.chaos_event_mode = Mock(get=Mock(return_value="ocr"))
         view.chaos_save_unknown = Mock(get=Mock(return_value=False))
@@ -105,7 +105,7 @@ class ChaosSessionLifecycleTest(unittest.TestCase):
         view.name = "test"
         view.is_running = False
         view.bot_thread = None
-        view.adb_controller = Mock()
+        view.adb_controller = Mock(capture_backend=None)
         view.runtime_dir = "mock_runtime"
         view.chaos_event_mode = Mock(get=Mock(return_value="ocr"))
         view.chaos_save_unknown = Mock(get=Mock(return_value=False))
@@ -129,7 +129,7 @@ class ChaosSessionLifecycleTest(unittest.TestCase):
         view.name = "test"
         view.is_running = False
         view.bot_thread = None
-        view.adb_controller = Mock()
+        view.adb_controller = Mock(capture_backend=None)
         view.runtime_dir = "mock_runtime"
         view.chaos_event_mode = Mock(get=Mock(return_value="ocr"))
         view.chaos_save_unknown = Mock(get=Mock(return_value=False))
@@ -215,7 +215,7 @@ class ChaosSessionLifecycleTest(unittest.TestCase):
         view.name = "test"
         view.is_running = False
         view.bot_thread = None
-        view.adb_controller = Mock()
+        view.adb_controller = Mock(capture_backend=None)
         view.chaos_hero_choices = {"knight": ["shadow_rose"]}
         view.chaos_hero_combos = {"knight": Mock(current=Mock(return_value=0))}
         view.chaos_target_clears_entry = Mock(get=Mock(return_value="abc"))
