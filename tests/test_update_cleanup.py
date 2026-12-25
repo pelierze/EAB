@@ -10,6 +10,37 @@ from update_cleanup import cleanup, validate_workspace
 
 
 class CleanupSafetyTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows UAC')
+    def test_only_update_restart_keeps_current_privileges(self):
+        # Run in isolation because main installs stream filters and changes cwd.
+        code = """
+import main, sys
+from unittest.mock import Mock, patch
+from pathlib import Path
+shell = Mock()
+shell.IsUserAnAdmin.return_value = False
+shell.ShellExecuteW.return_value = 42
+gui = Mock()
+ready = Path('.e7-update-test/app-ready').resolve()
+with patch('ctypes.windll.shell32', shell), patch.dict(sys.modules, {'src.gui': gui}):
+    sys.argv = ['EAB.exe', '--update-ready', str(ready)]
+    main.main()
+    shell.ShellExecuteW.assert_not_called()
+    gui.run_gui.assert_called_once_with(update_ready=ready)
+    sys.argv = ['EAB.exe']
+    try:
+        main.main()
+    except SystemExit as exc:
+        assert exc.code == 0
+    else:
+        raise AssertionError('expected normal elevation')
+    shell.ShellExecuteW.assert_called_once()
+    gui.run_gui.assert_called_once()
+"""
+        result = subprocess.run([sys.executable, '-c', code], capture_output=True,
+                                cwd=Path(__file__).resolve().parents[1], timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

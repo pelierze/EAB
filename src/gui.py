@@ -103,6 +103,10 @@ logger = logging.getLogger(__name__)
 LOG_SESSION = contextvars.ContextVar("log_session", default="App")
 SUPPORT_URL = "https://buymeacoffee.com/pelierze"
 GITHUB_URL = "https://github.com/pelierze/EAB"
+try:
+    from gear_approval_pin import ENABLE_GEAR_TAB
+except ImportError:
+    ENABLE_GEAR_TAB = False
 
 
 def create_github_icon_image(size: int = 16):
@@ -2722,6 +2726,9 @@ class SessionView:
         self.event_challenge_retry_entry.config(state=state)
 
     def _manual_cleanup_busy(self):
+        if getattr(self, "app", None) and self.app.__dict__.get("gear_active") is not None:
+            self.app.notebook.select(self.app.gear_tab.panel)
+            return True
         if getattr(self, '_clearing_records', False):
             messagebox.showinfo(i18n.tr("누적 파일 정리"), i18n.tr("진행 중인 작업이 끝난 뒤 다시 시도하세요."))
             return True
@@ -3879,6 +3886,7 @@ class SecretShopGUI:
         self.notebook.pack(fill=tk.BOTH, expand=True)
 
         self.header_actions = ttk.Frame(self.root_container, style="Root.TFrame")
+        self.gear_active = None
         self._create_language_selector()
 
         self.github_icon_image = create_github_icon_image(16)
@@ -3919,6 +3927,9 @@ class SecretShopGUI:
         ]
         for session in self.sessions:
             self.notebook.add(session.frame, text=i18n.tr(session.name))
+        if ENABLE_GEAR_TAB:
+            from .gear_export import GearTab
+            self.gear_tab = GearTab(self)
         self._restore_active_session_tab()
         self._last_saved_active_session = initial_active_session
         self._restoring_session_tabs = False
@@ -3953,6 +3964,8 @@ class SecretShopGUI:
         self.lang_button.pack(side=tk.LEFT, padx=(0, 6))
 
     def _on_language_changed(self, lang: str):
+        if hasattr(self, "gear_tab"):
+            self.gear_tab.translate()
         if hasattr(self, "language_var"):
             self.language_var.set(lang)
         if hasattr(self, "lang_button"):
@@ -4479,6 +4492,8 @@ class SecretShopGUI:
             self._request_app_update(target)
 
     def _request_app_update(self, release=None):
+        if self.__dict__.get("gear_active") is not None:
+            return
         target_release = release if release is not None else getattr(self, "release_info", None)
         if self.is_closing or self.update_in_progress or not target_release:
             return
@@ -4702,6 +4717,10 @@ class SecretShopGUI:
         return False
 
     def _on_closing(self):
+        if self.__dict__.get("gear_active") is not None:
+            self.notebook.select(self.gear_tab.panel)
+            self.gear_tab.close(exit_app=True)
+            return
         if self.update_in_progress:
             return
         if self.is_closing:

@@ -97,8 +97,7 @@ class NodeProgressionBot(KnightRecruitmentBot):
             if attempt < attempts and self.stop_event.wait(self.observer.config.get('recognition_retry_seconds', 1)):
                 raise _Stopped()
         self._check_stop()
-        self.observer.validate_screen(screen)
-        self._check_clipped_edge(screen)
+        screen = self._prepare_screen(screen)
         self.last_screen = screen
         self._remember_evidence(screen)
         if self.diagnostic_capture:

@@ -1,8 +1,9 @@
 param(
-    [string]$Version = "v1.8.12",
+    [string]$Version = "v1.9.0",
     [string]$PythonExecutable = "python",
     [string]$ReleaseDirectory = "release",
-    [switch]$SkipDependencyInstall
+    [switch]$SkipDependencyInstall,
+    [switch]$DisableGearTab
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,8 +12,14 @@ $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $AppName = "EAB"
 $DisplayName = "Epic7 Assist Bot"
 $ReleaseRoot = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot $ReleaseDirectory))
-$DistRoot = Join-Path $ProjectRoot "dist"
-$BuildRoot = Join-Path $ProjectRoot "build"
+$BuildRoot = Join-Path $ProjectRoot "build/release-work"
+$DistRoot = Join-Path $BuildRoot "dist"
+if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot "gear_private/check_release.py"))) {
+    throw "The private release checker is required."
+}
+if ($env:EAB_APPROVAL_PUBLIC_HEX -and $env:EAB_APPROVAL_PUBLIC_HEX -notmatch '^[0-9a-fA-F]{64}$') {
+    throw "Invalid EAB_APPROVAL_PUBLIC_HEX format."
+}
 $NormalizedVersion = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
 $NumericVersion = if ($NormalizedVersion.StartsWith("v")) { $NormalizedVersion.Substring(1) } else { $NormalizedVersion }
 $CoreVersion = ($NumericVersion -split '-', 2)[0]
@@ -60,6 +67,8 @@ if (-not (Test-Path $IconPath)) {
     throw "Executable icon was not found: $IconPath"
 }
 
+New-Item -ItemType Directory -Path $BuildRoot -Force | Out-Null
+$VersionFile = Join-Path $BuildRoot "file_version_info.txt"
 Write-Host "Generating Windows version metadata..."
 @"
 VSVersionInfo(
@@ -91,17 +100,26 @@ VSVersionInfo(
     VarFileInfo([VarStruct(u'Translation', [1033, 1200])])
   ]
 )
-"@ | Set-Content -Path (Join-Path $ProjectRoot "file_version_info.txt") -Encoding ASCII
+"@ | Set-Content -Path $VersionFile -Encoding ASCII
 
 New-Item -ItemType Directory -Path $ReleaseRoot -Force | Out-Null
 
 Write-Host "Building Windows app with PyInstaller..."
-& $PythonExecutable -m PyInstaller `
+$PreviousVersionFile = $env:EAB_VERSION_FILE
+$PreviousDisableGearTab = $env:EAB_DISABLE_GEAR_TAB
+try {
+    $env:EAB_DISABLE_GEAR_TAB = if ($DisableGearTab) { "1" } else { "0" }
+    $env:EAB_VERSION_FILE = $VersionFile
+    & $PythonExecutable -m PyInstaller `
     --noconfirm `
     --clean `
     --distpath $DistRoot `
     --workpath $BuildRoot `
     EAB.spec
+} finally {
+    $env:EAB_VERSION_FILE = $PreviousVersionFile
+    $env:EAB_DISABLE_GEAR_TAB = $PreviousDisableGearTab
+}
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed."
 }
@@ -132,11 +150,12 @@ print(pin)
 if ($LASTEXITCODE -ne 0) { throw "CA bundle validation failed." }
 
 Write-Host "Validating and creating EAB release package..."
-& $PythonExecutable -m build_support.release_packages --source $BuiltDir --output $ReleaseRoot --version $NormalizedVersion
+$GearOptions = @()
+if ($DisableGearTab) { $GearOptions += "--disable-gear-tab" }
+& $PythonExecutable -m gear_private.check_release $BuiltDir (Join-Path $BuildRoot "EAB/COLLECT-00.toc") --output $ReleaseRoot --version $NormalizedVersion @GearOptions
 if ($LASTEXITCODE -ne 0) {
     throw "Release package generation failed."
 }
 
 Write-Host ""
-Write-Host "Upload the EAB zip and its .sha256.txt file to GitHub Releases:"
-Write-Host "  https://github.com/pelierze/EAB/releases/new"
+Write-Host "Checked candidate ready. Publishing requires separate approval."
