@@ -30,7 +30,7 @@ Secret Shop, Penguin purchases, Dimensional Exploration, and the Event tab (Arte
 
 The packaged release does not require a separate Python installation. Windows may request administrator permission when the app starts.
 
-EAB was previously named **SecretShopBot-E7**. The included compatibility launcher keeps existing shortcuts working. When opened through an old shortcut, it creates an EAB shortcut in the same location and removes the old one only after the replacement succeeds. Running the old executable directly creates an EAB shortcut on the desktop. Running `EAB.exe` directly or using automatic updates does not create shortcuts.
+Launch **EAB.exe**. If an old shortcut points to `SecretShopBot-E7.exe`, create a new shortcut to `EAB.exe`.
 
 ## Connect the game
 

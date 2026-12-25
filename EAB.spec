@@ -108,21 +108,11 @@ updater_exe = EXE(updater_pyz, updater_analysis.scripts, updater_analysis.binari
                   updater_analysis.datas, [], name='EAB-Updater',
                   console=False, upx=False, icon='assets/icons/app_icon_multi_size.ico')
 
-launcher_analysis = Analysis(['legacy_launcher.py'], pathex=[], binaries=[], datas=[],
-                             hiddenimports=[], hookspath=[], runtime_hooks=[], excludes=['gear_private', 'tools.gear_offline', 'tools.gear_verify'], noarchive=False)
-launcher_pyz = PYZ(launcher_analysis.pure)
-launcher_exe = EXE(launcher_pyz, launcher_analysis.scripts, [], exclude_binaries=True,
-                   name='SecretShopBot-E7', console=False, upx=False,
-                   icon='assets/icons/app_icon_multi_size.ico')
-
 coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
     updater_exe,
-    launcher_exe,
-    launcher_analysis.binaries,
-    launcher_analysis.datas,
     strip=False,
     upx=False,
     upx_exclude=[],

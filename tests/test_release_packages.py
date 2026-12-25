@@ -22,7 +22,7 @@ class EabReleaseTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.build = self.root / 'build'
         self.build.mkdir()
-        for name in ('EAB.exe', 'EAB-Updater.exe', 'SecretShopBot-E7.exe'):
+        for name in ('EAB.exe', 'EAB-Updater.exe'):
             (self.build / name).write_bytes(name.encode())
         for name in (*RUNTIME_FILES, *used_images(ROOT), 'update_config.json',
                      'remote_script.json', 'src/chaos/recruitment_layout.json',
@@ -41,13 +41,13 @@ class EabReleaseTest(unittest.TestCase):
         archive = self.output / (name + '.zip')
         return extract_verified(archive, archive.with_name(archive.name + '.sha256.txt'), destination)
 
-    def test_eab_archive_has_correct_root_checksum_and_shortcut_launcher(self):
+    def test_eab_archive_has_correct_root_checksum_and_only_two_executables(self):
         artifacts = self.packages()
         self.assertEqual(len(artifacts), 2)
         package = self.extract('EAB-v1.5.20', self.root / 'EAB')
         validate_package(package, profile='eab')
         eab = self.root / 'EAB/EAB-v1.5.20'
-        self.assertEqual((eab / 'SecretShopBot-E7.exe').read_bytes(), b'SecretShopBot-E7.exe')
+        self.assertEqual({p.name for p in eab.iterdir()}, {'EAB.exe', 'EAB-Updater.exe', '_internal'})
         self.assertEqual({p.name for p in self.output.iterdir()},
                          {'EAB-v1.5.20.zip', 'EAB-v1.5.20.zip.sha256.txt'})
         for archive in self.output.glob('*.zip'):
@@ -87,14 +87,16 @@ class EabReleaseTest(unittest.TestCase):
             self.packages()
         self.assertFalse(self.output.exists())
 
-    def test_duplicate_app_instead_of_launcher_is_rejected(self):
-        self.packages()
-        eab = self.extract('EAB-v1.5.20', self.root / 'unpacked')
-        (eab / 'SecretShopBot-E7.exe').write_bytes((eab / 'EAB.exe').read_bytes())
-        with self.assertRaisesRegex(ValueError, 'differ'):
-            validate_package(eab, profile='eab')
+    def test_stale_launcher_is_rejected_before_packaging(self):
+        (self.build / 'SecretShopBot-E7.exe').write_bytes(b'old launcher')
+        for profile in ('build', 'eab'):
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'Unexpected'):
+                validate_package(self.build, profile=profile)
+        with self.assertRaises(ValueError):
+            self.packages()
+        self.assertFalse(self.output.exists())
 
-    def test_updates_preserve_shortcut_settings_and_recovery(self):
+    def test_updates_remove_legacy_files_and_preserve_settings(self):
         self.packages()
         target = self.root / 'installed'
         target.mkdir()
@@ -109,17 +111,32 @@ class EabReleaseTest(unittest.TestCase):
             work.mkdir()
             apply_update(target, package, work, launcher, Mock())
             self.assertEqual(resolve_app_executable(target).name, 'EAB.exe')
-            self.assertEqual((target / 'SecretShopBot-E7.exe').read_bytes(), b'SecretShopBot-E7.exe')
+            self.assertFalse((target / 'SecretShopBot-E7.exe').exists())
+            self.assertFalse((target / 'SecretShopBot-Updater.exe').exists())
             self.assertEqual((target / 'settings.json').read_text(), 'user')
-        original = (target / 'EAB.exe').read_bytes()
-        original_launcher = (target / 'SecretShopBot-E7.exe').read_bytes()
+
+    def test_failed_update_restores_installed_compatibility_launcher(self):
+        self.packages()
+        target = self.root / 'installed'
+        target.mkdir()
+        (target / '_internal').mkdir()
+        old = {'EAB.exe': b'original', 'EAB-Updater.exe': b'helper', 'SecretShopBot-E7.exe': b'launcher'}
+        for name, data in old.items():
+            (target / name).write_bytes(data)
+        (target / 'settings.json').write_text('user')
         package = self.extract('EAB-v1.5.20', self.root / 'failed-payload')
-        (package / 'EAB.exe').write_bytes(b'bad')
-        (package / 'SecretShopBot-E7.exe').write_bytes(b'bad')
         work = self.root / 'failed-work'
         work.mkdir()
+        launcher = Mock(return_value=Mock(poll=Mock(return_value=None)))
+        launcher_present = []
+
+        def fail_startup(*args):
+            launcher_present.append((target / 'SecretShopBot-E7.exe').exists())
+            raise RuntimeError('failed')
+
         with self.assertRaisesRegex(RuntimeError, '복구'):
-            apply_update(target, package, work, launcher, Mock(side_effect=RuntimeError('failed')))
-        self.assertEqual((target / 'EAB.exe').read_bytes(), original)
-        self.assertEqual((target / 'SecretShopBot-E7.exe').read_bytes(), original_launcher)
+            apply_update(target, package, work, launcher, fail_startup)
+        self.assertEqual(launcher_present, [False])
+        for name, data in old.items():
+            self.assertEqual((target / name).read_bytes(), data)
         self.assertEqual((target / 'settings.json').read_text(), 'user')
