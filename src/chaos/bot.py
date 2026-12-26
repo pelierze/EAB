@@ -16,9 +16,27 @@ from .pause import ResumeExploration
 
 logger = logging.getLogger(__name__)
 
-# Issue 41: STOVE draws the background across the full width, but scales
-# the centered 16:9 controls within the 706 visible rows.
-_STOVE_VIEW = (12, 7, 1256, 706)
+
+def _stove_viewport(screen):
+    """Fit centered 16:9 controls even when the background fills one axis."""
+    def band(lines, limit):
+        if lines[0].any():
+            return 0
+        for index, active in enumerate(lines[:limit + 1].any(axis=(1, 2))):
+            if active:
+                return index
+        return None
+
+    # Limit trimming to 2.5% per edge. Reject fades, large bars and clipping.
+    columns = screen.swapaxes(0, 1)
+    left, right = band(columns, 32), band(columns[::-1], 32)
+    top, bottom = band(screen, 18), band(screen[::-1], 18)
+    margins = (left, right, top, bottom)
+    if (None in margins or not any(margins) or left != right or top != bottom):
+        return None, margins
+    x = max(left, round(top * 16 / 9))
+    y = max(top, round(left * 9 / 16))
+    return (x, y, 1280 - 2*x, 720 - 2*y), margins
 
 
 class _Stopped(Exception):
@@ -43,6 +61,7 @@ class KnightRecruitmentBot:
     def __init__(self, adb_controller, resource_root, runtime_dir, observer=None):
         self.adb = adb_controller
         self._viewport = None
+        self._viewport_margins = None
         self.observer = observer or KnightObserver(resource_root)
         self.stop_event = threading.Event()
         self.runtime_dir = Path(runtime_dir) / "exploration"
@@ -80,15 +99,15 @@ class KnightRecruitmentBot:
     def _prepare_screen(self, screen):
         self.observer.validate_screen(screen)
         self._check_clipped_edge(screen)
-        view = None
+        view, margins = None, None
         if (getattr(self.adb, "backend_name", None) == "Win32 (STOVE)"
-                and screen.shape[:2] == (720, 1280)
-                and not screen[:7].any() and not screen[-7:].any()
-                and screen[7].any() and screen[-8].any()):
-            view = _STOVE_VIEW
-        if view != self._viewport:
+                and screen.shape[:2] == (720, 1280)):
+            view, margins = _stove_viewport(screen)
+        if view != self._viewport or (view and margins != self._viewport_margins):
             self._viewport = view
-            logger.info("자동 탐사: STOVE 화면 보정 %s", view or "해제")
+            self._viewport_margins = margins
+            logger.info("자동 탐사: STOVE 화면 보정 %s, 여백(좌/우/상/하)=%s",
+                        view or "해제", margins)
         if view is None:
             return screen
         x, y, w, h = view
