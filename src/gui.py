@@ -53,7 +53,7 @@ if __package__ in (None, ""):
     from src.json_macro_engine import JsonMacroEngine
     from src.penguin_bot import PenguinBot
     from src.event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
-    from src.release_checker import ChannelResult, check_updates
+    from src.release_checker import DEFAULT_RELEASES_PAGE_URL, ChannelResult, check_updates
     from src.update_dialog import UpdateConfirmationDialog
     from src.remote_script import RemoteScriptUpdater
     from src.secret_shop_bot import SecretShopBot
@@ -82,7 +82,7 @@ else:
     from .json_macro_engine import JsonMacroEngine
     from .penguin_bot import PenguinBot
     from .event.events.minigame import MinigameEventBot, MinigameEventConfig, load_event_config
-    from .release_checker import ChannelResult, check_updates
+    from .release_checker import DEFAULT_RELEASES_PAGE_URL, ChannelResult, check_updates
     from .update_dialog import UpdateConfirmationDialog
     from .remote_script import RemoteScriptUpdater
     from .secret_shop_bot import SecretShopBot
@@ -1197,8 +1197,11 @@ class SessionView:
     def _sync_release_status(self):
         release = getattr(self.app, "release_info", None)
         prerelease = getattr(self.app, "prerelease_info", None)
+        failed = self.app.release_check_complete and (
+            self.app.release_check_failed or self.app.prerelease_check_failed
+        )
         self.release_check_btn.configure(
-            text=i18n.tr("업데이트 확인"),
+            text=i18n.tr("다시 확인") if failed else i18n.tr("업데이트 확인"),
             state="disabled" if self.app.release_check_running else "normal",
         )
         if not self.app.release_check_complete:
@@ -1210,13 +1213,17 @@ class SessionView:
 
         if not release:
             if self.app.release_check_failed:
-                status = i18n.tr("업데이트 확인 실패")
+                status = i18n.tr("업데이트 확인 실패\n현재 버전은 계속 사용할 수 있습니다.")
             elif self.app.prerelease_check_failed:
                 status = i18n.tr("정식 버전 최신")
             else:
                 status = i18n.tr("최신 버전  v{version}", version=APP_VERSION)
             self.release_status_label.configure(text=status)
-            self.release_link_btn.pack_forget()
+            if self.app.release_check_failed:
+                self.release_link_btn.configure(text=i18n.tr("최신 버전 다운로드"))
+                self.release_link_btn.pack(anchor="e", pady=(8, 0))
+            else:
+                self.release_link_btn.pack_forget()
         else:
             self.release_status_label.configure(text=i18n.tr("새 버전 {version}", version=release.version))
             self.release_link_btn.configure(text=i18n.tr("업데이트 후 재시작"))
@@ -1396,6 +1403,14 @@ class SessionView:
             self.event_next_bag_title_label.config(text=i18n.tr("다음 가방 확인:"))
 
     def _open_release_page(self):
+        if self.app.release_check_failed:
+            try:
+                if webbrowser.open(DEFAULT_RELEASES_PAGE_URL):
+                    return
+            except Exception as exc:
+                logger.warning("GitHub 페이지를 열지 못했습니다: %s", exc)
+            messagebox.showerror(i18n.tr("GitHub 페이지 열기 실패"), DEFAULT_RELEASES_PAGE_URL)
+            return
         self.app._request_app_update(getattr(self.app, "release_info", None))
 
     def _open_prerelease_page(self):

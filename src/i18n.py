@@ -232,6 +232,9 @@ _CATALOG: dict[str, dict[str, str]] = {
         # Release / Update Status
         "업데이트 확인": "Check for updates",
         "업데이트 확인 실패": "Update check failed",
+        "업데이트 확인 실패\n현재 버전은 계속 사용할 수 있습니다.": "Update check failed\nYou can keep using this version.",
+        "다시 확인": "Check again",
+        "최신 버전 다운로드": "Download latest version",
         "정식 버전 최신": "Stable is up to date",
         "프리릴리즈 확인 실패": "Pre-release check failed",
         "릴리즈 확인 중...": "Checking for updates...",

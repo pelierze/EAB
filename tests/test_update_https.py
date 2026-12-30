@@ -5,12 +5,12 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import certifi
 
 from src.app_updater import download
-from src.release_checker import DEFAULT_RELEASE_API_URL, fetch_latest_release
+from src.release_checker import DEFAULT_RELEASE_API_URL, check_updates, fetch_latest_release
 from src.update_https import open_update_url
 
 
@@ -28,8 +28,8 @@ class UpdateHTTPSTest(unittest.TestCase):
             self.assertIs(open_update_url(request, timeout=5), urlopen.return_value)
         urlopen.assert_called_once_with(request, timeout=5)
 
-    def test_issuer_failure_rechecks_release_with_verified_context(self, urlopen):
-        for code in (2, 20):
+    def test_chain_failure_rechecks_release_with_verified_context(self, urlopen):
+        for code in (2, 10, 20):
             with self.subTest(code=code):
                 urlopen.reset_mock()
                 response = io.BytesIO(b'{"tag_name":"v1.8.5"}')
@@ -57,7 +57,7 @@ class UpdateHTTPSTest(unittest.TestCase):
                 self.assertEqual(urlopen.call_args.kwargs["timeout"], 30)
 
     def test_other_failures_and_unrelated_requests_do_not_switch_trust(self, urlopen):
-        for url, code in ((DEFAULT_RELEASE_API_URL, 10), (DEFAULT_RELEASE_API_URL, 62),
+        for url, code in ((DEFAULT_RELEASE_API_URL + "-other", 10), (DEFAULT_RELEASE_API_URL, 62),
                           (DEFAULT_RELEASE_API_URL, 18), ("https://example.org/releases", 20),
                           ("https://api.github.com/repos/other/repo/releases/latest", 2)):
             with self.subTest(url=url, code=code):
@@ -66,6 +66,32 @@ class UpdateHTTPSTest(unittest.TestCase):
                 with self.assertRaises(urllib.error.URLError):
                     open_update_url(urllib.request.Request(url), timeout=5)
                 urlopen.assert_called_once()
+
+    def test_post_does_not_switch_trust(self, urlopen):
+        urlopen.side_effect = verification_error(10)
+        with self.assertRaises(urllib.error.URLError):
+            open_update_url(urllib.request.Request(DEFAULT_RELEASE_API_URL, method="POST"), timeout=5)
+        urlopen.assert_called_once()
+
+    def test_expired_chain_stays_blocked_and_logged(self, urlopen):
+        urlopen.side_effect = verification_error(10)
+        with patch("src.release_checker.time.sleep") as sleep, self.assertLogs("e7.diagnostics.updater") as logs:
+            stable, preview = check_updates("1.9.2")
+        self.assertTrue(stable.failed and preview.failed)
+        self.assertEqual(sleep.call_args_list, [call(1), call(2)] * 2)
+        self.assertEqual(urlopen.call_count, 12)
+        for expected in ("code=10", "v1.9.2", "3/3", "프리릴리즈", "재검증 연결 실패"):
+            self.assertIn(expected, str(logs.output))
+
+    def test_expiry_recovers_after_delay(self, urlopen):
+        response = io.BytesIO(b'{"tag_name":"v1.9.3"}')
+        response.status = 200
+        urlopen.side_effect = [verification_error(10), verification_error(10), response]
+        with patch("src.release_checker.time.sleep") as sleep, patch(
+                "src.release_checker.fetch_latest_prerelease", return_value=None):
+            stable, _ = check_updates("1.9.2")
+        sleep.assert_called_once_with(1)
+        self.assertEqual(stable.update.version, "v1.9.3")
 
     def test_second_failure_propagates(self, urlopen):
         urlopen.side_effect = [verification_error(2), verification_error(10)]

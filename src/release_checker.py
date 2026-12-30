@@ -14,7 +14,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Optional
 
-from .update_https import open_update_url
+from .runtime_diagnostics import diagnostic_logger
+from .update_https import open_update_url, retryable_certificate_error
 from .app_identity import RELEASE_REPOSITORY, SUPPORTED_RELEASE_REPOSITORIES
 from .version import APP_VERSION
 
@@ -168,7 +169,14 @@ class ChannelResult:
 RETRY_DELAYS = (1, 2)
 
 
+def _log_check(level, message, *args):
+    logger.log(level, message, *args)
+    diagnostic_logger("updater").log(level, message, *args)
+
+
 def _is_transient(error):
+    if retryable_certificate_error(error):
+        return True
     if isinstance(error, urllib.error.HTTPError):
         return error.code in (408, 500, 502, 503, 504) and not (error.headers or {}).get("Retry-After")
     if isinstance(error, socket.gaierror):
@@ -191,8 +199,8 @@ def _check_channel(channel, fetch, api_url, current_version, stable_release=None
             code = getattr(error, "code", getattr(error, "errno", None))
             if isinstance(error, ssl.SSLCertVerificationError):
                 code = getattr(error, "verify_code", code)
-            logger.warning(
-                "%s 업데이트 확인 실패 (앱 v%s, 시도 %d/%d, %s, code=%s): %s [%s]",
+            _log_check(
+                logging.WARNING, "%s 업데이트 확인 실패 (앱 v%s, 시도 %d/%d, %s, code=%s): %s [%s]",
                 channel, current_version, attempt, attempts, type(error).__name__, code, error,
                 f"{RETRY_DELAYS[attempt - 1]}초 후 재시도" if retry else "확인 종료",
             )
@@ -201,7 +209,7 @@ def _check_channel(channel, fetch, api_url, current_version, stable_release=None
             time.sleep(RETRY_DELAYS[attempt - 1])
             continue
         if attempt > 1:
-            logger.info("%s 업데이트 확인 재시도 성공 (시도 %d/%d)", channel, attempt, attempts)
+            _log_check(logging.INFO, "%s 업데이트 확인 재시도 성공 (시도 %d/%d)", channel, attempt, attempts)
         if release is None or not is_newer_version(release.version, current_version):
             return ChannelResult()
         if stable_release and not is_newer_version(release.version, stable_release.version):

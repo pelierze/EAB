@@ -157,10 +157,16 @@ class UpdateCheckTest(unittest.TestCase):
             ok = ChannelResult()
             self.assertTrue(button.instate(["disabled"]))
             app._apply_release_update(failed, failed)
-            self.assertEqual(view.release_status_label["text"], i18n.tr("업데이트 확인 실패"))
+            self.assertEqual(view.release_status_label["text"], i18n.tr("업데이트 확인 실패\n현재 버전은 계속 사용할 수 있습니다."))
             self.assertTrue(button.instate(["!disabled"]))
+            self.assertEqual(button["text"], i18n.tr("다시 확인"))
+            self.assertEqual(view.release_link_btn["text"], i18n.tr("최신 버전 다운로드"))
+            with patch("src.gui.webbrowser.open") as browser:
+                view.release_link_btn.invoke()
+                browser.assert_called_once_with("https://github.com/pelierze/EAB/releases/latest")
             worker.reset_mock()
             button.invoke()
+            self.assertEqual(view.release_link_btn.winfo_manager(), "")
             button.invoke()
             app._start_release_check()
             worker.assert_called_once_with(target=app._load_release_update, daemon=True)
@@ -177,8 +183,8 @@ class UpdateCheckTest(unittest.TestCase):
             self.assertEqual(view.release_link_btn.winfo_manager(), "pack")
             prompt.assert_called_once_with(latest)
             app._apply_release_update(failed, ok)
-            self.assertEqual(view.release_link_btn.winfo_manager(), "")
-            self.assertEqual(view.release_status_label["text"], i18n.tr("업데이트 확인 실패"))
+            self.assertEqual(view.release_link_btn.winfo_manager(), "pack")
+            self.assertEqual(view.release_status_label["text"], i18n.tr("업데이트 확인 실패\n현재 버전은 계속 사용할 수 있습니다."))
 
 
 if __name__ == "__main__":
