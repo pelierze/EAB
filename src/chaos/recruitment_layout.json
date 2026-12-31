@@ -105,22 +105,9 @@
         65
       ]
     },
-    "filter_panel": {
-      "file": "templates/controls/filter_panel_frame.png",
-      "region": [
-        65,
-        65,
-        870,
-        335
-      ],
-      "exclude": [
-        [
-          12,
-          12,
-          846,
-          311
-        ]
-      ]
+    "filter_reset_arrow": {
+      "file": "templates/controls/filter_reset_arrow.png",
+      "region": [260, 60, 200, 205]
     },
     "filter_element_label": {
       "file": "raw/filter_element_label.png",
@@ -874,9 +861,9 @@
     "settle_seconds": 0.5
   },
   "filter_element_row": [
-    495,
-    110,
-    345,
-    60
+    425,
+    85,
+    500,
+    110
   ]
 }

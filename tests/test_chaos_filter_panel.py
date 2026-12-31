@@ -37,7 +37,7 @@ class FilterPanelTests(unittest.TestCase):
                 self.assertEqual(bot._element_state(frame),
                                  ('unselected', *self.observer.find(frame, element)))
 
-    def test_legacy_menu_uses_existing_template_fallback(self):
+    def test_legacy_menu_recognizes_plain_and_selected_symbols(self):
         for filename in ('knight_filter_menu.png', 'knight_dark_filter_selected_live.png'):
             with self.subTest(filename=filename):
                 frame = self.frame(filename)
@@ -52,13 +52,39 @@ class FilterPanelTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertIsNone(self.observer.find(self.frame(filename), 'filter_panel'))
 
-    def test_element_icon_without_the_panel_border_does_not_authorize_input(self):
+    def test_borderless_panel_requires_three_aligned_elements(self):
         frame = self.frame('knight_local_filter_open_live.png')
-        frame[75:125, 415:505] = 0
-        frame[65:130, 65:340] = 0
+        source = frame.copy()
+        frame[:] = 0
+        frame[84:107, 370:395] = source[84:107, 370:395]
+        frame[110:170, 630:840] = source[110:170, 630:840]
+        self.assertIsNotNone(self.observer.find(frame, 'filter_panel'))
+        self.assertEqual(self.bot('그림자 로제')._element_state(frame)[0], 'unselected')
+        frame[110:170, 630:700] = 0
         self.assertIsNotNone(self.observer.find(frame, 'dark_1'))
         self.assertIsNone(self.observer.find(frame, 'filter_panel'))
         self.assertIsNone(self.bot('그림자 로제')._element_state(frame))
+
+    def test_either_arrow_is_sufficient_but_one_is_required(self):
+        for y in (84, 188):
+            frame = self.frame('knight_local_filter_open_live.png')
+            frame[y:y+23, 360:410] = 0
+            self.assertIsNotNone(self.observer.find(frame, 'filter_panel'))
+            frame[60:265, 260:420] = 0
+            self.assertIsNone(self.observer.find(frame, 'filter_panel'))
+
+    def test_symbol_order_and_spacing_can_change_but_height_is_bounded(self):
+        for dy in (0, 10, 11):
+            with self.subTest(dy=dy):
+                frame = self.frame('knight_local_filter_open_live.png')
+                # Fire and dark both start at center y=140. Move dark before fire.
+                frame[110:170, 700:765] = 0
+                icon = frame[120:160, 778:822].copy()
+                frame[110:170, 770:830] = 0
+                frame[120+dy:160+dy, 435:479] = icon
+                _, y, _, h = self.observer.find(frame, 'dark_1')
+                self.assertEqual(y + h / 2, 140 + dy)
+                self.assertEqual(self.observer.find(frame, 'filter_panel') is not None, dy <= 10)
 
     def test_issue18_selected_element_does_not_require_hidden_list_icon(self):
         frame = self.frame('knight_issue18_fire_selected.png')
@@ -78,9 +104,11 @@ class FilterPanelTests(unittest.TestCase):
         self.assertEqual(bot._element_state(frame),
                          ('unselected', *self.observer.find(frame, 'dark_1')))
 
-    def test_panel_border_is_packaged_but_text_label_and_failure_captures_are_not(self):
+    def test_panel_needs_only_icons_in_package(self):
         assets = set(used_images(ROOT))
-        self.assertIn('images/chaos/hero_selection/templates/controls/filter_panel_frame.png', assets)
+        self.assertIn('images/chaos/hero_selection/templates/controls/filter_reset_arrow.png', assets)
+        self.assertIn('images/chaos/hero_selection/templates/controls/fire_1.png', assets)
+        self.assertNotIn('images/chaos/hero_selection/templates/controls/filter_panel_frame.png', assets)
         self.assertNotIn('images/chaos/hero_selection/raw/filter_element_label.png', assets)
         for filename in ('knight_issue15_filter_open.png', 'knight_local_filter_open_live.png'):
             self.assertNotIn('images/chaos/hero_selection/raw/' + filename, assets)

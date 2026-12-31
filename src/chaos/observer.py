@@ -1,6 +1,7 @@
 """Data-driven observations for exploration hero recruitment."""
 
 import json
+from itertools import combinations
 from pathlib import Path
 
 import cv2
@@ -34,8 +35,8 @@ class RecruitmentObserver:
         self.role_icon_markers = {role['header'] for role in self.config['classes'].values()}
         self.portrait_markers = {hero["portrait"] for hero in self.config["heroes"].values()}
         sources = {}
-        needed = {"start", "unlock", "confirm_theme", "recruit_card", "filter", "filter_panel", "recruit_active", "completed"}
-        needed.update(('start_frame', 'entry_symbol'))
+        needed = {"start", "unlock", "confirm_theme", "recruit_card", "filter", "recruit_active", "completed"}
+        needed.update(('start_frame', 'entry_symbol', 'filter_reset_arrow'))
         for element in ("dark", "fire", "ice", "forest", "light"):
             needed.add(element + "_2")
             if element + '_1' in self.config['markers']:
@@ -89,18 +90,33 @@ class RecruitmentObserver:
             if self._find_template(screen, 'entry_symbol'):
                 return self._find_template(screen, 'start_frame')
             return None
-        bounds = self._find_template(screen, name, region)
-        if name != 'filter_panel' or bounds is None:
-            return bounds
-        # The border alone could belong to another dialog. Require distinct
-        # element symbols in the panel's element row as an independent anchor.
+        if name == 'filter_panel':
+            return self._filter_panel(screen, region)
+        return self._find_template(screen, name, region)
+
+    def _filter_panel(self, screen, region):
+        bounds = tuple(self.config['filter_panel_bounds'])
+        if region is not None and tuple(region) != bounds:
+            return None
+        if not self._find_template(screen, 'filter_reset_arrow'):
+            return None
         row = self.config['filter_element_row']
-        seen = 0
-        for element in ('fire', 'forest', 'light', 'dark'):
-            if any(self._find_template(screen, element + suffix, row) is not None
-                   for suffix in ('_1', '_2')):
-                seen += 1
-        return bounds if seen >= 3 else None
+        symbols = []
+        for element in ('fire', 'ice', 'forest', 'light', 'dark'):
+            for suffix in ('_1', '_2'):
+                hit = self._find_template(screen, element + suffix, row)
+                if hit:
+                    symbols.append(hit)
+                    break
+        # Count distinct, non-overlapping icons in any order on the same row.
+        for group in combinations(symbols, 3):
+            centers = [y + h / 2 for _, y, _, h in group]
+            if max(centers) - min(centers) > 10:
+                continue
+            left, middle, right = sorted(group)
+            if left[0] + left[2] <= middle[0] and middle[0] + middle[2] <= right[0]:
+                return bounds
+        return None
 
     def _find_template(self, screen, name, region=None):
         if name not in self.templates:
@@ -158,6 +174,9 @@ class RecruitmentObserver:
         error = color_error(matched, template)
         if error > definition.get("max_color_error", 0.09):
             return None
+        # The filter has two reset controls. Neither is a click target.
+        if name == 'filter_reset_arrow':
+            return (x + mx, y + my, tw, th)
         # Another independent hit makes the click target ambiguous.
         result[max(0, my - th // 2):my + th // 2 + 1,
                max(0, mx - tw // 2):mx + tw // 2 + 1] = -1
