@@ -338,15 +338,11 @@ class KnightRecruitmentBot:
         if target is None:
             portrait = self._target_portrait(screen)
         else:
-            # Verify the clicked copy even when several copies are visible.
+            # Selection effects can obscure the portrait. Check the outline
+            # at the clicked copy's original position, even for duplicates.
             if self.observer.find(screen, 'filter_panel'):
                 return None
-            x, y, w, h = target
-            x1, y1 = max(0, x - 12), max(0, y - 12)
-            x2, y2 = min(1280, x + w + 12), min(720, y + h + 12)
-            hero = getattr(self, 'active_hero', None)
-            marker = hero['portrait'] if hero else 'rose'
-            portrait = self.observer.find(screen, marker, (x1, y1, x2-x1, y2-y1))
+            portrait = target
         if portrait and self.observer.hero_selected(screen, portrait):
             return portrait
         return None
@@ -365,8 +361,7 @@ class KnightRecruitmentBot:
             if self._current_completed(screen):
                 return ("done",)
             if retries < 2 and time.monotonic() - sent_at >= 3:
-                # _recruit checks the same clicked hero's portrait, gold
-                # selection outline, closed filter and active recruit button.
+                # Require the clicked card's outline, closed filter and active button.
                 button = self._recruit(screen)
                 if button:
                     return ("retry", *button)

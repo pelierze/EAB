@@ -52,6 +52,23 @@ class SelectionBorderTests(unittest.TestCase):
         screen[65:605, :325] = 0
         self.assertIsNotNone(bot._recruit(screen))
 
+    def test_selection_effect_can_hide_clicked_portrait(self):
+        for hero, filename in [('ras', 'knight_ras_selected.png'),
+                               ('wukong', 'warrier_wukong_full_selected.png')]:
+            with self.subTest(hero=hero):
+                screen = self.frame(filename)
+                bot = self.bot(hero)
+                target = bot._target_portrait(screen)
+                self.assertIsNotNone(target)
+                bot._select_hero(target)
+                x, y, w, h = target
+                screen[y+4:y+h, x:x+w] = 0
+                self.assertIsNone(bot.observer.find(screen, hero, target))
+                bot.observer.find = Mock(wraps=bot.observer.find)
+                self.assertIsNotNone(bot._recruit(screen))
+                self.assertEqual([c.args[1] for c in bot.observer.find.call_args_list],
+                                 ['filter_panel', 'recruit_active'])
+
     def test_selected_duplicate_does_not_authorize_another_clicked_copy(self):
         screen = self.frame('knight_ras_selected.png')
         bot = self.bot('ras')

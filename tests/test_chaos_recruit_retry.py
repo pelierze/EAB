@@ -49,10 +49,15 @@ class RecruitRetryTests(unittest.TestCase):
             self.bot._confirm_recruitment()
         self.assertEqual(self.taps, [])
 
-    def test_button_without_same_hero_gold_selection_does_not_authorize_retry(self):
+    def test_retry_when_selection_effect_hides_portrait(self):
+        self.screen = {'rose_selected': True, 'recruit_active': self.button}
+        self.bot._confirm_recruitment()
+        self.assertEqual(self.taps, [self.button])
+
+    def test_button_without_clicked_card_gold_selection_does_not_authorize_retry(self):
         for screen in ({'recruit_active': self.button},
                        {'rose': self.portrait, 'recruit_active': self.button},
-                       {'other_hero': self.portrait, 'rose_selected': True, 'recruit_active': self.button},
+                       {'other_hero_selected': True, 'recruit_active': self.button},
                        dict(self.selected, filter_panel=self.button)):
             with self.subTest(screen=screen):
                 self.screen = screen
