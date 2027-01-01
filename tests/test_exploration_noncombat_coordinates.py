@@ -127,11 +127,16 @@ class NoncombatCoordinatesTests(unittest.TestCase):
                 action = 'supply_loot' if kind == 'supply' else 'detail_rest'
                 self.assertIsNone(scene['controls'][action])
 
-    def test_rest_symbol_then_four_rows_and_only_top_action(self):
-        scene = self.observer.noncombat_controls(self.frame('rest_menu_local_live.png'), 'rest')
-        self.assertEqual(len(scene['menus']), 4)
+    def test_rest_requires_only_top_row_and_exit_with_both_scene_symbols(self):
+        screen = self.frame('rest_menu_local_live.png')
+        screen[258:572, 905:1235] = 0
+        scene = self.observer.noncombat_controls(screen, 'rest')
+        self.assertEqual(len(scene['menus']), 1)
+        self.assertIsNone(scene['controls']['leave'])
         self.assertEqual(scene['controls']['detail_rest'], (905, 148, 330, 94))
         self.assertNotIn('rest_option_4', scene['controls'])
+        screen[615:705, 930:1250] = 0
+        self.assertIsNone(self.observer.noncombat_controls(screen, 'rest'))
 
     def test_shop_static_display_authorizes_textless_exit_despite_vendor_animation(self):
         screen = self.frame('shop/shop_full.png')

@@ -292,8 +292,6 @@ class NodeObserver:
         active = self.all(screen, 'detail_rest')
         if not active and not self.all(screen, 'rest_option_disabled'):
             return None
-        if not all(self._menu_option_bounds(screen, 'rest_option_' + str(i)) for i in (2, 3, 4)):
-            return None
         leave = self.all(screen, 'action_frame')
         if len(leave) != 1:
             return None
@@ -330,7 +328,8 @@ class NodeObserver:
                 if not self.all(screen, name):
                     return None
                 symbols.append(name)
-            names = ['detail_rest', 'rest_option_2', 'rest_option_3', 'rest_option_4']
+            # Recovery and revival options change independently of rank-up.
+            names = ['detail_rest']
         elif node_kind == 'supply':
             symbols = [name for name in ('supply_chest_closed', 'supply_chest_open') if self.all(screen, name)]
             if not symbols:
@@ -801,7 +800,7 @@ class NodeObserver:
         if self.battle_unclaimed_cancel(screen): return 'battle_unclaimed_reward'
         if self.find(screen, 'shop_purchase_dialog'): return 'shop_purchase_confirm'
         if self.find(screen, 'defeat'): return 'defeat'
-        if self.find(screen, 'expedition_summary') and self.find(screen, 'summary_close'): return 'expedition_summary'
+        if self.summary_controls(screen): return 'expedition_summary'
         if self.find(screen, 'exploration_entry'): return 'exploration_entry'
         if self.find(screen, 'unclaimed_dialog'): return 'unclaimed_reward'
         if self.rank_reward_controls(screen): return 'rank_reward'
@@ -1144,19 +1143,38 @@ class NodeObserver:
 
     def summary_controls(self, screen):
         """Recognize the statistics icon row and close symbol, never the title."""
-        controls = {}
-        for name in ('expedition_summary', 'summary_nodes_icon', 'summary_fragments_icon',
-                     'summary_loot_icon', 'summary_close'):
+        close = self.all(screen, 'summary_close')
+        if len(close) != 1:
+            return None
+        controls = {'summary_close': close[0]}
+        centers = []
+        for name in ('summary_nodes_icon', 'expedition_summary', 'summary_fragments_icon',
+                     'summary_loot_icon'):
             found = self.all(screen, name)
             if len(found) != 1:
                 return None
             controls[name] = found[0]
+            x, y, w, h = found[0]
+            centers.append((x + w / 2, y + h / 2))
+        # Additional statistics can compress the row, but its order and
+        # alignment are stable across layouts.
+        heights = [cy for _, cy in centers]
+        gaps = [b[0] - a[0] for a, b in zip(centers, centers[1:])]
+        if max(heights) - min(heights) > 10 or min(gaps) <= 0 or max(gaps) - min(gaps) > 20:
+            return None
         return controls
 
     def summary_boss_count(self, screen):
         if self.classify(screen) != 'expedition_summary':
             return None
         x, y, w, h = self.config['summary_boss_count_region']
+        # The left score table moves vertically with the icon row. Its
+        # horizontal position is independent of the number of columns.
+        anchor = 'expedition_summary'
+        hits = self.all(screen, anchor)
+        if len(hits) != 1:
+            return None
+        y += hits[0][1] - self.config['markers'][anchor]['crop'][1]
         if self.ocr is None:
             from rapidocr_onnxruntime import RapidOCR
             self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=2)

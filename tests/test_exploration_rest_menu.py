@@ -44,7 +44,7 @@ class RestMenuTests(unittest.TestCase):
         self.assertEqual(self.observer.rest_controls(screen), self.observer.rest_controls(self.latest))
 
     def test_latest_fourth_option_cannot_replace_missing_scene_or_top_activation(self):
-        for x, y, w, h in ((250, 235, 90, 65), (905, 478, 330, 94)):
+        for x, y, w, h in ((250, 235, 90, 65), (905, 148, 330, 94)):
             screen = self.latest.copy()
             screen[y:y+h, x:x+w] = 0
             with self.subTest(bounds=(x, y, w, h)):
@@ -73,8 +73,8 @@ class RestMenuTests(unittest.TestCase):
         self.assertIsNotNone(self.observer.find(screen, 'detail_rest'))
         self.assertIsNotNone(self.observer.find(screen, 'leave'))
 
-    def test_menu_geometry_and_both_static_patches_are_required(self):
-        for x, y, w, h in ((250, 235, 90, 65), (700, 230, 80, 50), (905, 368, 330, 94)):
+    def test_leave_and_both_static_patches_are_required(self):
+        for x, y, w, h in ((250, 235, 90, 65), (700, 230, 80, 50), (930, 615, 320, 90)):
             screen = self.english.copy()
             screen[y:y+h, x:x+w] = 0
             with self.subTest(rectangle=(x, y, w, h)):
@@ -82,6 +82,10 @@ class RestMenuTests(unittest.TestCase):
                 self.assertIsNone(self.observer.find(screen, 'detail_rest'))
 
     def test_other_options_may_change_activation_without_changing_top_selection(self):
+        screen = self.english.copy()
+        screen[258:572, 905:1235] = 0
+        self.assertEqual(self.observer.classify(screen), 'rest')
+        self.assertEqual(self.observer.rest_controls(screen), self.observer.rest_controls(self.english))
         screen = self.english.copy()
         for y in (258, 368, 478):
             screen[y:y+94, 905:1235] = np.minimum(

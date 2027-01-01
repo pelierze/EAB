@@ -33,6 +33,28 @@ class EnglishSummaryTests(unittest.TestCase):
         self.assertEqual(self.observer.classify(screen), 'expedition_summary')
         self.assertEqual(self.observer.summary_boss_count(screen), 3)
 
+    def test_compressed_shifted_statistics_row_moves_boss_count(self):
+        screen = self.screen.copy()
+        screen[110:270, 490:1270] = 0
+        for name, dx in [('summary_nodes_icon', 97), ('expedition_summary', 73),
+                         ('summary_fragments_icon', 49), ('summary_loot_icon', 25)]:
+            x, y, w, h = self.observer.config['markers'][name]['crop']
+            screen[y-20:y-20+h, x+dx:x+dx+w] = self.screen[y:y+h, x:x+w]
+        x, y, w, h = self.observer.config['summary_boss_count_region']
+        screen[y-20:y+h, x:x+w] = 0
+        screen[y-20:y-20+h, x:x+w] = self.screen[y:y+h, x:x+w]
+        self.assertEqual(self.observer.classify(screen), 'expedition_summary')
+        self.assertEqual(self.observer.summary_boss_count(screen), 3)
+
+    def test_misaligned_or_uneven_statistics_row_is_rejected(self):
+        x, y, w, h = self.observer.config['markers']['expedition_summary']['crop']
+        for dx, dy in [(0, 18), (40, 0)]:
+            screen = self.screen.copy()
+            screen[y:y+h, x:x+w] = 0
+            screen[y+dy:y+dy+h, x+dx:x+dx+w] = self.screen[y:y+h, x:x+w]
+            self.assertTrue(self.observer.all(screen, 'expedition_summary'))
+            self.assertIsNone(self.observer.summary_controls(screen))
+
     def test_each_statistics_icon_is_required(self):
         for name in ('expedition_summary', 'summary_nodes_icon', 'summary_fragments_icon', 'summary_loot_icon'):
             screen = self.screen.copy()
